@@ -141,8 +141,9 @@ async function buildForecast(companyId: string, cashThreshold?: number): Promise
   // 4. Get approved contractor invoices (upcoming payments)
   const { data: contractorPayments } = await supabase
     .from('contractor_invoices')
-    .select('id, total_amount, status, period_end, member_id')
-    .in('status', ['approved', 'submitted'])
+    .select('id, total_amount, status, due_date, invoice_purpose')
+    .eq('company_id', companyId)
+    .in('status', ['approved', 'scheduled'])
 
   // 5. Get active contractors for recurring cost estimation
   const { data: activeContractors } = await supabase
@@ -178,11 +179,16 @@ async function buildForecast(companyId: string, cashThreshold?: number): Promise
       .reduce((sum, inv) => sum + (parseFloat(inv.amount) || 0), 0)
 
     // Contractor payments expected this week (approved invoices)
-    const contractorPmtsThisWeek = w === 0
-      ? (contractorPayments || [])
-          .filter(p => p.status === 'approved')
-          .reduce((sum, p) => sum + (p.total_amount || 0), 0)
+    const paymentRows = contractorPayments || []
+    const reimbursementThisWeek = paymentRows
+      .filter(payment => payment.invoice_purpose === 'expense_reimbursement')
+      .filter(payment => payment.due_date ? Math.max(0, Math.floor(weeksUntilDate(payment.due_date))) === w : w === 0)
+      .reduce((sum, payment) => sum + Number(payment.total_amount || 0), 0)
+    const serviceThisWeek = w === 0
+      ? paymentRows.filter(payment => payment.invoice_purpose !== 'expense_reimbursement' && payment.status === 'approved')
+        .reduce((sum, payment) => sum + Number(payment.total_amount || 0), 0)
       : weeklyContractorCost
+    const contractorPmtsThisWeek = serviceThisWeek + reimbursementThisWeek
 
     // Revenue estimate from historical patterns
     const recurringRevenue = w <= 2
