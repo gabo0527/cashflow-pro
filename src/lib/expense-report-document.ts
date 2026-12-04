@@ -29,7 +29,7 @@ export async function validateExpenseReportDocument(db: SupabaseClient, report: 
 export async function expenseReportDownload(db: SupabaseClient, report: DocumentReport) {
   const { clientName, contractorName } = await documentNames(db, report)
   const filename = expensePdfFilename(clientName, report.title)
-  const path = [report.company_id, report.team_member_id, report.id, 'report-v1.pdf'].join('/')
+  const path = [report.company_id, report.team_member_id, report.id, 'report-v2.pdf'].join('/')
   const bucket = db.storage.from('contractor-trip-reports')
   const sign = () => bucket.createSignedUrl(path, 120, { download: filename })
   const existing = await sign()
