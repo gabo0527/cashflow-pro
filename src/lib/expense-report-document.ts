@@ -26,22 +26,50 @@ export async function validateExpenseReportDocument(db: SupabaseClient, report: 
   await buildExpenseReport(db, report, names.clientName, names.contractorName)
 }
 
-export async function expenseReportDownload(db: SupabaseClient, report: DocumentReport) {
-  const { clientName, contractorName } = await documentNames(db, report)
-  const filename = expensePdfFilename(clientName, report.title)
+function reportStorage(db: SupabaseClient, report: DocumentReport) {
   const path = [report.company_id, report.team_member_id, report.id, 'report-v2.pdf'].join('/')
-  const bucket = db.storage.from('contractor-trip-reports')
-  const sign = () => bucket.createSignedUrl(path, 120, { download: filename })
-  const existing = await sign()
-  if (existing.data) return existing.data.signedUrl
+  return { bucket: db.storage.from('contractor-trip-reports'), path }
+}
 
-  const bytes = await buildExpenseReport(db, report, clientName, contractorName)
+async function saveExpenseReport(db: SupabaseClient, report: DocumentReport, names: Awaited<ReturnType<typeof documentNames>>) {
+  const { bucket, path } = reportStorage(db, report)
+  const bytes = await buildExpenseReport(db, report, names.clientName, names.contractorName)
   const uploaded = await bucket.upload(path, Buffer.from(bytes), { contentType: 'application/pdf', upsert: false, cacheControl: '0' })
-  const signed = await sign()
-  if (!signed.data) {
-    console.error('Trip document storage failed:', uploaded.error?.message || signed.error?.message)
-    throw new Error('Could not save the PDF. Try again.')
+  if (uploaded.error) {
+    // Another request may have published the same immutable PDF.
+    const existing = await bucket.exists(path)
+    if (!existing.data) {
+      console.error('Trip document storage failed:', uploaded.error.message)
+      throw new Error('Could not save the PDF. Try again.')
+    }
   }
+}
+
+export async function ensureExpenseReportDocument(db: SupabaseClient, report: DocumentReport) {
+  const { bucket, path } = reportStorage(db, report)
+  const existing = await bucket.exists(path)
+  if (!existing.data) await saveExpenseReport(db, report, await documentNames(db, report))
+}
+
+export async function downloadExpenseReportDocument(db: SupabaseClient, report: DocumentReport) {
+  const names = await documentNames(db, report)
+  const { bucket, path } = reportStorage(db, report)
+  const download = () => bucket.download(path, {}, { cache: 'no-store' }).asStream()
+  let result = await download()
+  if (!result.data) {
+    await saveExpenseReport(db, report, names)
+    result = await download()
+  }
+  if (!result.data) throw new Error('Could not download the PDF. Try again.')
+  return { body: result.data, filename: expensePdfFilename(names.clientName, report.title) }
+}
+
+export async function expenseReportDownload(db: SupabaseClient, report: DocumentReport) {
+  const { clientName } = await documentNames(db, report)
+  const { bucket, path } = reportStorage(db, report)
+  await ensureExpenseReportDocument(db, report)
+  const signed = await bucket.createSignedUrl(path, 120, { download: expensePdfFilename(clientName, report.title) })
+  if (!signed.data) throw new Error('Could not download the PDF. Try again.')
   return signed.data.signedUrl
 }
 

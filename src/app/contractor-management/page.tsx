@@ -1,4 +1,5 @@
 'use client'
+import { expenseReportExportUrl, saveExpenseReportPdf } from '@/lib/expense-report-export'
 import { isLumpSumCostType } from '@/lib/pooled-invoices'
 import { paymentWindow, paymentTiming, inPaymentWindow, validPaymentWindow, PaymentWindowPreset } from '@/lib/payment-planning'
 import { useBillingPolicies } from '@/hooks/useBillingPolicies'
@@ -846,10 +847,7 @@ export default function ContractorManagement() {
     if (pdfBusy) return
     setPdfBusy(report.id); setReportError(null)
     try {
-      const res = await authedFetch(`/api/expense-reports/pdf?format=json&report_id=${report.id}`)
-      const result = await res.json()
-      if (!res.ok) throw new Error(result.error || 'PDF export failed')
-      window.location.assign(result.downloadUrl)
+      await saveExpenseReportPdf(await authedFetch(expenseReportExportUrl(report.id), { cache: 'no-store' }))
     } catch (err: any) {
       setReportError(err.message || 'PDF export failed')
     } finally { setPdfBusy(null) }

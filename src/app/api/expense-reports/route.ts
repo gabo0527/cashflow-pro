@@ -42,7 +42,7 @@ import { readSessionFromCookie, getSupabaseAdmin } from '@/lib/contractor-auth'
 import { sendAdminExpenseSubmittedEmail } from '@/lib/email'
 import { explicitContractorProjects } from '@/lib/contractor-project-access'
 import { receiptPaths } from '@/lib/expense-report-pdf'
-import { expenseReportDownload, validateExpenseReportDocument } from '@/lib/expense-report-document'
+import { ensureExpenseReportDocument, validateExpenseReportDocument } from '@/lib/expense-report-document'
 import { tripReimbursementEnabled } from '@/lib/trip-reimbursement'
 
 export const dynamic = 'force-dynamic'
@@ -373,7 +373,7 @@ export async function POST(request: NextRequest) {
       .eq('id', body.report_id).eq('team_member_id', session.contractorId).maybeSingle()
     if (!trip) return NextResponse.json({ error: 'Trip not found.' }, { status: 404 })
     if (!trip.invoice_id && trip.status === 'approved') {
-      try { await expenseReportDownload(supabase, trip) }
+      try { await ensureExpenseReportDocument(supabase, trip) }
       catch (error) {
         return NextResponse.json({ error: error instanceof Error ? error.message : 'The trip PDF could not be created.' }, { status: 422 })
       }

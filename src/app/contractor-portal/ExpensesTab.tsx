@@ -17,6 +17,7 @@
 // calls /api/expenses/scan (Claude vision + ECB rates).
 // ============================================================
 
+import { expenseReportExportUrl, saveExpenseReportPdf } from '@/lib/expense-report-export'
 import React, { useState, useEffect, useRef, useMemo } from 'react'
 import { createPortal } from 'react-dom'
 import {
@@ -375,10 +376,7 @@ export default function ExpensesTab({ member, assignments, legacyExpenses }: {
     setPdfBusy(true)
     setError(null)
     try {
-      const response = await fetch('/api/expense-reports/pdf?format=json&report_id=' + activeReport.id)
-      const result = await response.json()
-      if (!response.ok) throw new Error(result.error || 'The PDF is unavailable.')
-      window.location.assign(result.downloadUrl)
+      await saveExpenseReportPdf(await fetch(expenseReportExportUrl(activeReport.id), { cache: 'no-store' }))
     } catch (err) {
       setError(err instanceof Error ? err.message : 'The PDF is unavailable.')
     } finally {

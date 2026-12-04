@@ -5,17 +5,17 @@ const path = require('node:path')
 const ts = require('typescript')
 const { PDFDocument } = require('pdf-lib')
 
-function loadPdfRenderer() {
+function loadTripModule(relativePath, importModule = require) {
   const module = { exports: {} }
-  const filename = path.join(__dirname, '../src/lib/expense-report-pdf.ts')
+  const filename = path.join(__dirname, '../src', relativePath)
   const code = ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
   }).outputText
-  new Function('require', 'module', 'exports', code)(require, module, module.exports)
+  new Function('require', 'module', 'exports', code)(importModule, module, module.exports)
   return module.exports
 }
 
-const { renderExpenseReport, expensePdfFilename } = loadPdfRenderer()
+const { renderExpenseReport, expensePdfFilename } = loadTripModule('lib/expense-report-pdf.ts')
 const fixture = {
   title: 'November site visit', client: 'Alligator Services LLC', contractor: 'Demo Contractor', period: '2026-11-06 to 2026-11-14',
   lines: [{
@@ -55,6 +55,57 @@ test('large itemized reports paginate their summaries', async () => {
   })) }
   const result = await PDFDocument.load(await renderExpenseReport(report, async () => assert.fail('No attachment expected')))
   assert.ok(result.getPageCount() >= 4)
+})
+
+test('approved report exports stream the same stored PDF for an admin and contractor without a signed URL', async () => {
+  const bytes = await renderExpenseReport({ ...fixture, lines: [{ ...fixture.lines[0], receipt_url: null }] }, async () => assert.fail('No receipt expected'))
+  const report = { id: 'trip', company_id: 'company', team_member_id: 'member', client_id: 'client', title: fixture.title, status: 'approved' }
+  const lookups = []
+  const db = {
+    from(table) {
+      const row = table === 'expense_reports' ? report : { name: table === 'clients' ? fixture.client : fixture.contractor }
+      return {
+        select() { return this },
+        eq(column, value) { lookups.push([table, column, value]); return this },
+        neq() { return this },
+        single: async () => ({ data: row, error: null }),
+        maybeSingle: async () => ({ data: row, error: null }),
+      }
+    },
+    storage: {
+      from(bucket) {
+        assert.equal(bucket, 'contractor-trip-reports')
+        return {
+          download(path, _options, fetchOptions) {
+            assert.equal(path, 'company/member/trip/report-v2.pdf')
+            assert.equal(fetchOptions.cache, 'no-store')
+            return { asStream: async () => ({ data: new Blob([bytes]).stream(), error: null }) }
+          },
+        }
+      },
+    },
+  }
+  const pdfModule = { renderExpenseReport, expensePdfFilename }
+  const document = loadTripModule('lib/expense-report-document.ts', name => {
+    assert.equal(name, './expense-report-pdf')
+    return pdfModule
+  })
+  const { GET } = loadTripModule('app/api/expense-reports/pdf/route.ts', name => {
+    if (name === '@/lib/expense-report-document') return document
+    if (name === '@/lib/admin-context') return { adminContext: async () => ({ db, companyId: 'company' }) }
+    if (name === '@/lib/contractor-auth') return { getSupabaseAdmin: () => db, readSessionFromCookie: async () => ({ contractorId: 'member' }) }
+    return require(name)
+  })
+  for (const headers of [new Headers({ Authorization: 'Bearer test' }), new Headers()]) {
+    const response = await GET({ headers, nextUrl: new URL('https://example.test/api/expense-reports/pdf?report_id=trip') })
+    assert.equal(response.status, 200)
+    assert.equal(response.headers.get('Content-Type'), 'application/pdf')
+    assert.equal(response.headers.get('Cache-Control'), 'private, no-store')
+    assert.equal(response.headers.get('Content-Disposition'), 'attachment; filename="Alligator-Services-LLC - November-site-visit - Expense-Report.pdf"')
+    assert.deepEqual(new Uint8Array(await response.arrayBuffer()), bytes)
+  }
+  assert.ok(lookups.some(([table, column, id]) => table === 'expense_reports' && column === 'company_id' && id === 'company'))
+  assert.ok(lookups.some(([table, column, id]) => table === 'expense_reports' && column === 'team_member_id' && id === 'member'))
 })
 
 const databaseModule = process.env.PGLITE_TEST_MODULE
