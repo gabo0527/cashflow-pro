@@ -4,6 +4,7 @@ import { paymentWindow, paymentTiming, inPaymentWindow, validPaymentWindow, Paym
 import { useBillingPolicies } from '@/hooks/useBillingPolicies'
 import { contractorPaymentLabel, invoiceDueDate, billingPolicy, lastClosedBillingPeriod, invoiceBillingMonth, billingMonthLabel } from '@/lib/billing-periods'
 import { createInvoiceStore } from '@/lib/invoice-client'
+import { EXPENSE_REIMBURSEMENT } from '@/lib/trip-reimbursement'
 
 import InvoiceFollowups from '@/components/InvoiceFollowups'
 import { isOutstanding, payableBucket, statusTimestamp } from '@/lib/payables'
@@ -38,7 +39,7 @@ const invoiceStore = createInvoiceStore(supabase, false)
 
 interface ContractorInvoice {
   id: string; team_member_id: string; invoice_number: string; invoice_date: string
-  payment_group?: string; payment_basis?: string; client_payment_received_on?: string | null; client_payment_note?: string | null; due_date: string; period_start: string; period_end: string; total_amount: number
+  invoice_purpose?: string; trip_report_id?: string | null; payment_group?: string; payment_basis?: string; client_payment_received_on?: string | null; client_payment_note?: string | null; due_date: string; period_start: string; period_end: string; total_amount: number
   client_invoice_date?: string | null; client_net_days?: number | null; billing_snapshot?: any; status: string; payment_terms: string; receipt_url: string | null; notes: string | null
   submitted_at: string; reviewed_at: string | null; paid_at: string | null
   client_id?: string | null
@@ -68,6 +69,9 @@ interface Project { id: string; name: string; client_id: string }
 
 // ============ HELPERS ============
 const fmt$ = (v: number) => new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', minimumFractionDigits: 0, maximumFractionDigits: 0 }).format(v)
+const fmtExpenseAmount = (value: number) => new Intl.NumberFormat('en-US', {
+  style: 'currency', currency: 'USD', minimumFractionDigits: 2, maximumFractionDigits: 2,
+}).format(value)
 const fmtDate = (d: string) => { if (!d) return '—'; return new Date(d + 'T00:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) }
 const fmtDateS = (d: string) => { if (!d) return '—'; return new Date(d + 'T00:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) }
 
@@ -423,7 +427,7 @@ export default function ContractorManagement() {
   const [reportRejectNote, setReportRejectNote] = useState('')
   const [reportError, setReportError] = useState<string | null>(null)
   const [pdfBusy, setPdfBusy] = useState<string | null>(null)
-  const [showDecidedReports, setShowDecidedReports] = useState(false)
+  const [showDecidedReports, setShowDecidedReports] = useState(true)
   const [contractorFilter, setContractorFilter] = useState<'all' | 'needs_tax' | 'needs_profile' | 'complete'>('all')
   const [profileSaving, setProfileSaving] = useState(false)
   const [profileUploading, setProfileUploading] = useState<string | null>(null)
@@ -602,8 +606,10 @@ export default function ContractorManagement() {
   }, [])
 
   // ============ FILTERED DATA ============
+  const serviceInvoices = useMemo(() => invoices.filter(inv => inv.invoice_purpose !== EXPENSE_REIMBURSEMENT), [invoices])
+  const invoiceById = useMemo(() => new Map(invoices.map(invoice => [invoice.id, invoice])), [invoices])
   const filteredInvoices = useMemo(() => {
-    let r = [...invoices]
+    let r = [...serviceInvoices]
     if (invoiceView === 'history' && dateRange !== 'all') r = r.filter(inv => invoiceBillingMonth(inv) >= dateFilter.start.slice(0,7) && invoiceBillingMonth(inv) <= dateFilter.end.slice(0,7))
     if (invoiceView !== 'history') r = r.filter(isOutstanding)
     if (invoiceView === 'window' || invoiceView==='overdue' || invoiceView==='review') r=r.filter(inv=>inv.payment_group!=='pooled_lump_sum')
@@ -620,12 +626,12 @@ export default function ContractorManagement() {
     return invoiceView === 'history'
       ? r.sort((a,b) => invoiceBillingMonth(b).localeCompare(invoiceBillingMonth(a)) || (b.submitted_at || '').localeCompare(a.submitted_at || ''))
       : r.sort((a,b) => (paymentTiming(a,billingPolicies).date || '9999').localeCompare(paymentTiming(b,billingPolicies).date || '9999'))
-  }, [invoiceView, invoices, dateFilter, dateRange, billingPolicies, paymentDates.start, paymentDates.end, pooledAllPeriods, paymentStage, searchQuery, filterStatus, filterMember, filterClient, memberMap])
+  }, [invoiceView, serviceInvoices, dateFilter, dateRange, billingPolicies, paymentDates.start, paymentDates.end, pooledAllPeriods, paymentStage, searchQuery, filterStatus, filterMember, filterClient, memberMap])
 
   const filteredExpenses = useMemo(() => {
     // Drafts are private to contractors until they submit a report —
     // they must never appear in any admin view, regardless of filters.
-    let r = expenses.filter(e => e.status !== 'draft')
+    let r = expenses.filter(e => e.status !== 'draft' && !e.report_id)
     if (dateRange !== 'all') r = r.filter(e => {
       // The review queue never hides: anything awaiting a decision
       // stays visible in every period view. Only reviewed items
@@ -641,6 +647,26 @@ export default function ContractorManagement() {
     if (filterClient !== 'all') r = r.filter(e => e.client_id === filterClient)
     return r
   }, [expenses, dateFilter, dateRange, searchQuery, filterStatus, filterMember, filterClient, memberMap])
+
+  const reportsView = useMemo(() => expenseReports.filter(report => report.status !== 'draft').map(report => {
+    const lines = expenses.filter(expense => expense.report_id === report.id)
+    const invoice = invoiceById.get(report.invoice_id)
+    const payable = invoice?.invoice_purpose === EXPENSE_REIMBURSEMENT ? invoice : undefined
+    const needsReconciliation = report.status === 'approved' && !invoice && lines.some(line => line.status === 'paid')
+    const status = needsReconciliation ? 'reconciliation' : payable?.status || report.status
+    const total = lines.reduce((sum, line) => sum + Math.round(Number(line.amount) * 100), 0) / 100
+    return { ...report, lines, invoice, payable, needsReconciliation, displayStatus: status, total }
+  }).filter(report => {
+    if (filterMember !== 'all' && report.team_member_id !== filterMember) return false
+    if (filterClient !== 'all' && report.client_id !== filterClient) return false
+    const search = searchQuery.trim().toLowerCase()
+    if (search && ![report.title, memberMap[report.team_member_id], clientMap[report.client_id], report.invoice?.invoice_number]
+      .some(value => value?.toLowerCase().includes(search))) return false
+    const status = ['pending', 'submitted'].includes(report.displayStatus) ? 'pending' : report.displayStatus
+    if (filterStatus !== 'all' && filterStatus !== status) return false
+    const date = report.trip_start || report.submitted_at?.slice(0, 10)
+    return dateRange === 'all' || status === 'pending' || (date >= dateFilter.start && date <= dateFilter.end)
+  }), [expenseReports, expenses, invoiceById, filterMember, filterClient, searchQuery, filterStatus, memberMap, clientMap, dateRange, dateFilter])
 
   // ============ GROUPED DATA ============
   const invResolvers = useMemo(() => ({
@@ -690,18 +716,25 @@ export default function ContractorManagement() {
   }, [filteredInvoices,billingPolicies])
 
   const expMetrics = useMemo(() => {
-    const p = filteredExpenses.filter(e => e.status === 'pending')
-    const a = filteredExpenses.filter(e => e.status === 'approved')
-    const pd = filteredExpenses.filter(e => e.status === 'paid')
-    const b = filteredExpenses.filter(e => e.is_billable && e.status !== 'rejected')
+    const entries = [
+      ...filteredExpenses.map(expense => ({ status: expense.status, amount: Number(expense.amount), billable: expense.is_billable })),
+      ...reportsView.filter(report => report.displayStatus !== 'rejected').map(report => ({
+        status: report.displayStatus, amount: report.total, billable: report.billable,
+      })),
+    ]
+    const sum = (items: typeof entries) => items.reduce((total, entry) => total + entry.amount, 0)
+    const pending = entries.filter(entry => ['submitted', 'pending'].includes(entry.status))
+    const approved = entries.filter(entry => entry.status === 'approved')
+    const paid = entries.filter(entry => entry.status === 'paid')
+    const billable = entries.filter(entry => entry.billable)
     return {
-      total: filteredExpenses.reduce((s, e) => s + e.amount, 0),
-      pendingCount: p.length, pendingAmt: p.reduce((s, e) => s + e.amount, 0),
-      approvedAmt: a.reduce((s, e) => s + e.amount, 0), approvedCount: a.length,
-      paidAmt: pd.reduce((s, e) => s + e.amount, 0), paidCount: pd.length,
-      billableAmt: b.reduce((s, e) => s + e.amount, 0), billableCount: b.length,
+      total: sum(entries), count: entries.length,
+      pendingAmt: sum(pending), pendingCount: pending.length,
+      approvedAmt: sum(approved), approvedCount: approved.length,
+      paidAmt: sum(paid), paidCount: paid.length,
+      billableAmt: sum(billable), billableCount: billable.length,
     }
-  }, [filteredExpenses])
+  }, [filteredExpenses, reportsView])
 
   // ============ ACTIONS ============
   const changeInvStatus = async (id: string, status: string, notes?: string, bulk = false) => {
@@ -717,7 +750,7 @@ export default function ContractorManagement() {
       const history = await readStatusEvents()
       if (history.error) setInvoiceError('Status saved, but its history could not be refreshed.')
       else setStatusEvents(history.data || [])
-      sendNotification('invoice', id, status, notes, data.paid_at || undefined)
+      if (current?.invoice_purpose !== EXPENSE_REIMBURSEMENT) sendNotification('invoice', id, status, notes, data.paid_at || undefined)
     }
     if (!bulk) setProcessing(null)
     return !error
@@ -773,7 +806,7 @@ export default function ContractorManagement() {
   const loadExpenseReports = async () => {
     try {
       const res = await authedFetch('/api/expense-reports/review')
-      if (!res.ok) return
+      if (!res.ok) throw new Error('Trip reports could not be loaded.')
       const j = await res.json()
       const reports = j.reports || []
       setExpenseReports(reports)
@@ -783,7 +816,7 @@ export default function ContractorManagement() {
         reports.forEach((r: any) => { if (!(r.id in next)) next[r.id] = typeof r.billable === 'boolean' ? r.billable : !!r.client_id })
         return next
       })
-    } catch (err) { console.error('loadExpenseReports error:', err) }
+    } catch { setReportError('Trip reports could not be loaded. Refresh to try again.') }
   }
   useEffect(() => { loadExpenseReports() }, [])
 
@@ -813,18 +846,10 @@ export default function ContractorManagement() {
     if (pdfBusy) return
     setPdfBusy(report.id); setReportError(null)
     try {
-      const res = await authedFetch(`/api/expense-reports/pdf?report_id=${report.id}`)
-      if (!res.ok) {
-        const j = await res.json().catch(() => ({}))
-        throw new Error(j.error || 'PDF export failed')
-      }
-      const blob = await res.blob()
-      const url = URL.createObjectURL(blob)
-      const a = document.createElement('a')
-      a.href = url
-      a.download = `Expense_Report_${String(report.title).replace(/[^a-zA-Z0-9]+/g, '_').slice(0, 60)}.pdf`
-      document.body.appendChild(a); a.click(); a.remove()
-      URL.revokeObjectURL(url)
+      const res = await authedFetch(`/api/expense-reports/pdf?format=json&report_id=${report.id}`)
+      const result = await res.json()
+      if (!res.ok) throw new Error(result.error || 'PDF export failed')
+      window.location.assign(result.downloadUrl)
     } catch (err: any) {
       setReportError(err.message || 'PDF export failed')
     } finally { setPdfBusy(null) }
@@ -1285,7 +1310,7 @@ export default function ContractorManagement() {
             <p className="text-xs text-slate-500 mt-3">Expected dates use the client invoice date plus its terms. Until confirmed, the client invoice is assumed sent at billing month-end, with a ±5-day planning range. Client funds received but not yet scheduled stay visible.</p>
           </section>
           <div className="flex flex-wrap gap-2" aria-label="Invoice queue">
-            {([{id:'window',label:'This payment window'},{id:'overdue',label:'Before this window'},{id:'pooled',label:'Lump sum · multiple clients'},{id:'review',label:'Schedule review'},{id:'outstanding',label:'All outstanding'}] as const).map(view => <button key={view.id} onClick={() => {setInvoiceView(view.id);setFilterStatus('all');setPaymentStage('all')}} aria-pressed={invoiceView===view.id} className={`rounded-lg border px-4 py-2 text-sm font-medium ${invoiceView===view.id ? 'bg-slate-900 border-slate-900 text-white' : 'bg-white border-gray-200 text-gray-600'}`}>{view.label}{view.id==='pooled' && <span className="ml-2 text-xs">({invoices.filter(i=>i.payment_group==='pooled_lump_sum' && inPaymentWindow(i,billingPolicies,paymentDates.start,paymentDates.end)).length})</span>}</button>)}
+            {([{id:'window',label:'This payment window'},{id:'overdue',label:'Before this window'},{id:'pooled',label:'Lump sum · multiple clients'},{id:'review',label:'Schedule review'},{id:'outstanding',label:'All outstanding'}] as const).map(view => <button key={view.id} onClick={() => {setInvoiceView(view.id);setFilterStatus('all');setPaymentStage('all')}} aria-pressed={invoiceView===view.id} className={`rounded-lg border px-4 py-2 text-sm font-medium ${invoiceView===view.id ? 'bg-slate-900 border-slate-900 text-white' : 'bg-white border-gray-200 text-gray-600'}`}>{view.label}{view.id==='pooled' && <span className="ml-2 text-xs">({serviceInvoices.filter(i=>i.payment_group==='pooled_lump_sum' && inPaymentWindow(i,billingPolicies,paymentDates.start,paymentDates.end)).length})</span>}</button>)}
           </div>
           </>}
           <p className="text-xs text-slate-500">{invoiceView==='window' ? `${paymentDates.start} – ${paymentDates.end} · totals below cover this payment window and available client funds; future invoices stay in All outstanding. Combined lump sums have their own bucket.` : invoiceView==='pooled' ? 'Combined lump-sum invoices · Net 60 from the contractor invoice date · separate from individual client payment schedules.' : invoiceView==='overdue' ? `Expected or scheduled before ${paymentDates.start}. Confirm receipt and payment records before acting on older balances.` : invoiceView==='review' ? 'Confirm missing client invoice dates and review invoices with multiple clients. Estimates do not confirm client payment.' : invoiceView === 'history' ? `Invoices · ${dateFilter.label} · all statuses available, including paid and rejected. Billing month follows the work period’s closing month.` : 'All billing months · unpaid invoices stay visible until paid or rejected · earliest payment dates first'}</p>
@@ -1311,8 +1336,8 @@ export default function ContractorManagement() {
               </div>
           {invoiceView === 'history' && <div className="flex flex-wrap items-center gap-2" aria-label="Invoice review shortcuts">
             <span className="text-xs text-slate-500">Across all billing months and contractors:</span>
-            <button onClick={() => {clearFilters();setDateRange('all');setFilterStatus('pending')}} className="rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm">Needs approval ({invoices.filter(i => ['submitted','pending'].includes(i.status)).length})</button>
-            <button onClick={() => {clearFilters();setDateRange('all');setPaymentStage('ready_to_schedule')}} className="rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm">Ready to schedule ({invoices.filter(i => isOutstanding(i) && paymentTiming(i,billingPolicies).ready && !paymentTiming(i,billingPolicies).mixed && !!paymentTiming(i,billingPolicies).clientId).length})</button>
+            <button onClick={() => {clearFilters();setDateRange('all');setFilterStatus('pending')}} className="rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm">Needs approval ({serviceInvoices.filter(i => ['submitted','pending'].includes(i.status)).length})</button>
+            <button onClick={() => {clearFilters();setDateRange('all');setPaymentStage('ready_to_schedule')}} className="rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm">Ready to schedule ({serviceInvoices.filter(i => isOutstanding(i) && paymentTiming(i,billingPolicies).ready && !paymentTiming(i,billingPolicies).mixed && !!paymentTiming(i,billingPolicies).clientId).length})</button>
           </div>}
           <div className="flex justify-end">
             <button onClick={() => openAdd('invoice')} className="flex items-center gap-1.5 px-3 py-1.5 bg-blue-600 text-white text-xs font-semibold rounded-lg hover:bg-blue-700 vBtn">
@@ -1396,17 +1421,19 @@ export default function ContractorManagement() {
       {/* ===================== EXPENSES ===================== */}
       {activeTab === 'expenses' && (
         <div className="space-y-4">
+          {reportError && <p role="alert" className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{reportError}</p>}
+
           <div className="flex justify-end">
             <button onClick={() => openAdd('expense')} className="flex items-center gap-1.5 px-3 py-1.5 bg-blue-600 text-white text-xs font-semibold rounded-lg hover:bg-blue-700 vBtn">
               <Plus size={13} /> Add Expense <span className="font-normal opacity-75">· on behalf of contractor</span>
             </button>
           </div>
           {/* ============ REPORT REVIEW QUEUE (5a) ============ */}
-          {expenseReports.filter(r => r.status === 'submitted').length > 0 && (
+          {reportsView.filter(r => r.status === 'submitted').length > 0 && (
             <div className="space-y-3">
               <div className="flex items-center justify-between px-1">
                 <span className="text-[10px] font-semibold uppercase tracking-[0.1em] text-slate-400">Review queue — expense reports</span>
-                <span className="text-[10px] font-semibold uppercase tracking-[0.08em] text-amber-600">{expenseReports.filter(r => r.status === 'submitted').length} awaiting</span>
+                <span className="text-[10px] font-semibold uppercase tracking-[0.08em] text-amber-600">{reportsView.filter(r => r.status === 'submitted').length} awaiting</span>
               </div>
               {reportError && (
                 <div className="flex items-center gap-2 text-[12px] text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
@@ -1414,7 +1441,7 @@ export default function ContractorManagement() {
                   <button className="ml-auto" onClick={() => setReportError(null)}><X size={12} /></button>
                 </div>
               )}
-              {expenseReports.filter(r => r.status === 'submitted').map(report => {
+              {reportsView.filter(r => r.status === 'submitted').map(report => {
                 const lines = expenses.filter(e => e.report_id === report.id)
                 const total = Math.round(lines.reduce((sum, l) => sum + (l.amount || 0), 0) * 100) / 100
                 const billable = !!reportBillable[report.id]
@@ -1434,6 +1461,10 @@ export default function ContractorManagement() {
                       </span>
                     </div>
                     <div className="px-5 py-3 space-y-1">
+                      <button disabled={pdfBusy === report.id} onClick={() => exportReportPdf(report)}
+                        className="mb-1 rounded border border-slate-200 px-2 py-1 text-xs font-semibold text-slate-700">
+                        {pdfBusy === report.id ? 'Preparing PDF…' : 'Download expense report'}
+                      </button>
                       {lines.map(ln => (
                         <div key={ln.id} className="flex items-center justify-between gap-3 py-1.5 border-t first:border-t-0 border-slate-100 text-[12px] text-slate-600">
                           <div className="flex items-center gap-2 min-w-0">
@@ -1447,12 +1478,12 @@ export default function ContractorManagement() {
                               <span className="text-[9.5px] text-blue-800 bg-blue-50 border border-blue-200 rounded px-1.5 py-0.5 whitespace-nowrap">{ln.currency} {Number(ln.original_amount).toFixed(2)}{ln.fx_rate ? ` @ ${Number(ln.fx_rate).toFixed(4)}` : ''}</span>
                             ) : null}
                           </div>
-                          <span className="font-bold text-slate-900 tabular-nums whitespace-nowrap" style={{ fontFamily: 'Archivo, sans-serif' }}>{fmt$(ln.amount)}</span>
+                          <span className="font-bold text-slate-900 tabular-nums whitespace-nowrap" style={{ fontFamily: 'Archivo, sans-serif' }}>{fmtExpenseAmount(ln.amount)}</span>
                         </div>
                       ))}
                       <div className="flex items-center justify-between bg-slate-50 rounded-lg px-3 py-2 mt-1">
                         <span className="text-[12px] font-semibold text-slate-700">Report total — {lines.length} line{lines.length === 1 ? '' : 's'}</span>
-                        <span className="font-bold text-[15px] text-blue-600 tabular-nums" style={{ fontFamily: 'Archivo, sans-serif' }}>{fmt$(total)}</span>
+                        <span className="font-bold text-[15px] text-blue-600 tabular-nums" style={{ fontFamily: 'Archivo, sans-serif' }}>{fmtExpenseAmount(total)}</span>
                       </div>
                       <div className="flex items-center justify-between rounded-lg px-3 py-2 mt-1" style={{ background: 'rgba(234,138,47,0.03)', border: '1px dashed #f6d3b3' }}>
                         <button onClick={() => toggleReportBillable(report.id, billable)} className="flex items-center gap-2">
@@ -1491,35 +1522,35 @@ export default function ContractorManagement() {
           )}
 
           {/* ============ DECIDED REPORTS — PDF EXPORT (5b) ============ */}
-          {expenseReports.filter(r => r.status !== 'submitted' && r.status !== 'draft').length > 0 && (
+          {reportsView.filter(r => r.status !== 'submitted').length > 0 && (
             <div className="bg-white border border-slate-200/70 rounded-xl shadow-sm overflow-hidden">
               <button onClick={() => setShowDecidedReports(v => !v)} className="w-full flex items-center justify-between px-5 py-3" style={{ backgroundImage: 'repeating-linear-gradient(135deg, rgba(15,23,42,0.022) 0 1px, transparent 1px 12px)' }}>
                 <span className="text-[10px] font-semibold uppercase tracking-[0.1em] text-slate-400">Expense reports — reviewed</span>
                 <span className="text-[10px] font-semibold uppercase tracking-[0.08em] text-slate-400 flex items-center gap-1.5">
-                  {expenseReports.filter(r => r.status !== 'submitted' && r.status !== 'draft').length} report{expenseReports.filter(r => r.status !== 'submitted' && r.status !== 'draft').length === 1 ? '' : 's'}
+                  {reportsView.filter(r => r.status !== 'submitted').length} report{reportsView.filter(r => r.status !== 'submitted').length === 1 ? '' : 's'}
                   <ChevronDown size={12} className={`transition-transform ${showDecidedReports ? 'rotate-180' : ''}`} />
                 </span>
               </button>
               {showDecidedReports && (
                 <div className="border-t border-slate-100">
-                  {expenseReports.filter(r => r.status !== 'submitted' && r.status !== 'draft').map(report => {
-                    const lines = expenses.filter(e => e.report_id === report.id)
-                    const total = Math.round(lines.reduce((sum, l) => sum + (l.amount || 0), 0) * 100) / 100
+                  {reportsView.filter(r => r.status !== 'submitted').map(report => {
+                    const { lines, total } = report
                     const billable = !!reportBillable[report.id]
-                    const chip = report.status === 'approved' ? { t: 'Approved', c: 'text-emerald-700 bg-emerald-50 border-emerald-200' }
-                      : report.status === 'invoiced' ? { t: 'Invoiced', c: 'text-sky-700 bg-sky-50 border-sky-200' }
-                      : report.status === 'paid' ? { t: 'Paid', c: 'text-slate-600 bg-slate-50 border-slate-300' }
-                      : { t: 'Rejected', c: 'text-red-700 bg-red-50 border-red-200' }
+                    const label = report.needsReconciliation ? 'Needs reconciliation'
+                      : report.payable ? 'Reimbursement · ' + (STATUS_CFG[report.payable.status]?.label || report.payable.status)
+                      : report.status === 'invoiced' ? 'Invoiced'
+                      : STATUS_CFG[report.status]?.label || report.status
                     return (
-                      <div key={report.id} className="flex items-center justify-between gap-3 px-5 py-2.5 border-t first:border-t-0 border-slate-100 flex-wrap">
+                      <div key={report.id} className="border-t first:border-t-0 border-slate-100">
+                        <div className="flex items-center justify-between gap-3 px-5 py-2.5 flex-wrap">
                         <div className="min-w-0">
                           <div className="text-[12.5px] font-semibold text-slate-900 truncate">{report.title}</div>
-                          <div className="text-[10.5px] text-slate-400">{memberMap[report.team_member_id] || 'Unknown'} · {report.client_id ? (clientMap[report.client_id] || 'Client') : 'Internal'} · {lines.length} line{lines.length === 1 ? '' : 's'}</div>
+                          <div className="text-[10.5px] text-slate-400">{memberMap[report.team_member_id] || 'Unknown'} · {report.client_id ? (clientMap[report.client_id] || 'Client') : 'Internal'} · {lines.length} receipt{lines.length === 1 ? '' : 's'}{report.trip_start ? ' · ' + fmtDate(report.trip_start) : ''}{report.invoice && !report.payable ? ' · AP ' + report.invoice.invoice_number : ''}</div>
                         </div>
                         <div className="flex items-center gap-2.5 flex-shrink-0 flex-wrap">
-                          <span className="font-bold text-[13px] text-slate-900 tabular-nums" style={{ fontFamily: 'Archivo, sans-serif' }}>{fmt$(total)}</span>
-                          <span className={`inline-flex items-center gap-1.5 text-[9px] font-bold uppercase tracking-[0.09em] px-2 py-1 rounded border ${chip.c}`} style={{ fontFamily: 'Archivo, sans-serif' }}>
-                            <span className="w-[5px] h-[5px] rounded-[1.5px] bg-current" />{chip.t}
+                          <span className="font-bold text-[13px] text-slate-900 tabular-nums" style={{ fontFamily: 'Archivo, sans-serif' }}>{fmtExpenseAmount(total)}</span>
+                          <span className="inline-flex items-center gap-1.5 text-[9px] font-bold uppercase tracking-[0.09em] px-2 py-1 rounded border border-slate-200 text-slate-700 bg-slate-50" style={{ fontFamily: 'Archivo, sans-serif' }}>
+                            <span className="w-[5px] h-[5px] rounded-[1.5px] bg-current" />{label}
                           </span>
                           {report.status !== 'rejected' && (
                             <button onClick={() => toggleReportBillable(report.id, billable)} title="Billable to client — admin only" className="flex items-center gap-1.5">
@@ -1532,7 +1563,39 @@ export default function ContractorManagement() {
                           <button disabled={pdfBusy === report.id} onClick={() => exportReportPdf(report)} className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-semibold text-white disabled:opacity-60" style={{ background: '#161C1F' }}>
                             <FileText size={11} /> {pdfBusy === report.id ? 'Generating…' : 'Export PDF'}
                           </button>
+                          {report.payable && ['submitted', 'pending', 'approved', 'scheduled', 'rejected'].includes(report.payable.status) && (
+                            <button className="rounded border border-blue-200 px-2 py-1.5 text-xs font-semibold text-blue-700 disabled:opacity-50"
+                              disabled={processing !== null}
+                              onClick={async () => {
+                                const next = ['submitted', 'pending'].includes(report.payable.status) ? 'approved'
+                                  : report.payable.status === 'rejected' ? 'submitted' : 'paid'
+                                if (next === 'paid' && !confirm('Confirm that payment has already been made for this trip.')) return
+                                if (!await changeInvStatus(report.payable.id, next)) setReportError('The reimbursement status could not be saved.')
+                                else { setReportError(null); await Promise.all([loadExpenseReports(), refreshExpensesOnly()]) }
+                              }}>
+                              {['submitted', 'pending'].includes(report.payable.status) ? 'Approve reimbursement'
+                                : report.payable.status === 'rejected' ? 'Restore for review' : 'Mark paid'}
+                            </button>
+                          )}
+                          {report.payable && ['submitted', 'pending', 'approved', 'scheduled'].includes(report.payable.status) && (
+                            <button className="rounded border border-red-200 px-2 py-1.5 text-xs font-semibold text-red-700 disabled:opacity-50"
+                              disabled={processing !== null}
+                              onClick={async () => {
+                                const reason = window.prompt('Why are you rejecting this reimbursement?')?.trim()
+                                if (reason && !await changeInvStatus(report.payable.id, 'rejected', reason)) setReportError('The reimbursement could not be rejected.')
+                              }}>Reject reimbursement</button>
+                          )}
                         </div>
+                        </div>
+                        <details className="px-5 pb-2 text-xs text-slate-600">
+                          <summary className="cursor-pointer">View receipt details</summary>
+                          {lines.map((line: ContractorExpense) => (
+                            <div key={line.id} className="flex items-center justify-between gap-3 border-t border-slate-100 py-2">
+                              <span>{line.description} · {fmtDate(line.date)} · {line.status}</span>
+                              <span className="tabular-nums">{fmtExpenseAmount(Number(line.amount))}</span>
+                            </div>
+                          ))}
+                        </details>
                       </div>
                     )
                   })}
@@ -1542,7 +1605,7 @@ export default function ContractorManagement() {
           )}
 
           <div className="grid grid-cols-5 gap-3">
-            <MetricCard label="Total Expenses" value={fmt$(expMetrics.total)} icon={Receipt} accentColor="#2563eb" sub={`${filteredExpenses.length} items`} />
+            <MetricCard label="Total Expenses" value={fmt$(expMetrics.total)} icon={Receipt} accentColor="#2563eb" sub={`${expMetrics.count} trips and standalone expenses`} />
             <MetricCard label="Pending" value={fmt$(expMetrics.pendingAmt)} icon={Clock} accentColor="#d97706" sub={`${expMetrics.pendingCount} awaiting`} highlight={expMetrics.pendingCount > 0} />
             <MetricCard label="Approved" value={fmt$(expMetrics.approvedAmt)} icon={CheckCircle} accentColor="#3b82f6" sub={`${expMetrics.approvedCount} approved`} />
             <MetricCard label="Paid" value={fmt$(expMetrics.paidAmt)} icon={DollarSign} accentColor="#059669" sub={`${expMetrics.paidCount} paid`} />

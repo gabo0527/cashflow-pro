@@ -40,7 +40,7 @@ interface ReportLine {
   receipt_url?: string | null; status: string; scan_source?: string | null
 }
 interface Report {
-  id: string; client_id?: string | null; title: string; description?: string | null; status: string
+  id: string; client_id?: string | null; internal_trip?: boolean | null; reimbursement_ready?: boolean; reimbursement_status?: string; reimbursement_note?: string | null; title: string; description?: string | null; status: string
   trip_start?: string | null; trip_end?: string | null; invoice_id?: string | null; invoiced_at?: string | null
   submitted_at?: string | null; created_at: string; lines: ReportLine[]; line_count: number; total: number
 }
@@ -68,8 +68,8 @@ const catLabel = (id: string) => EXPENSE_CATEGORIES.find(c => c.id === id)?.labe
 // before upload — Safari decodes HEIC natively into the canvas. PDFs pass through.
 async function normalizeImage(file: File): Promise<File> {
   if (file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf')) return file
+  const url = URL.createObjectURL(file)
   try {
-    const url = URL.createObjectURL(file)
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {
       const im = new Image()
       im.onload = () => resolve(im)
@@ -84,13 +84,14 @@ async function normalizeImage(file: File): Promise<File> {
     const ctx = canvas.getContext('2d')
     if (!ctx) throw new Error('Canvas unavailable')
     ctx.drawImage(img, 0, 0, canvas.width, canvas.height)
-    URL.revokeObjectURL(url)
     const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.85))
     if (!blob) throw new Error('Image conversion failed')
     return new File([blob], file.name.replace(/\.[^.]+$/, '') + '.jpg', { type: 'image/jpeg' })
   } catch (err) {
-    console.warn('Image normalization failed, uploading original:', err)
-    return file
+    if (/^image\/(jpeg|png)$/.test(file.type) || /\.(jpe?g|png)$/i.test(file.name)) return file
+    throw new Error('This image could not be read. Choose a JPG, PNG, or PDF.')
+  } finally {
+    URL.revokeObjectURL(url)
   }
 }
 
@@ -312,6 +313,9 @@ export default function ExpensesTab({ member, assignments, legacyExpenses }: {
   const [lineSaving, setLineSaving] = useState(false)
   const [lineError, setLineError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
+  const [pilot, setPilot] = useState(false)
+  const [reimbursing, setReimbursing] = useState(false)
+  const [pdfBusy, setPdfBusy] = useState(false)
   const [successMsg, setSuccessMsg] = useState<string | null>(null)
   const [docView, setDocView] = useState<{ url: string; isImage: boolean } | null>(null)
   const cameraRef = useRef<HTMLInputElement>(null)
@@ -330,6 +334,7 @@ export default function ExpensesTab({ member, assignments, legacyExpenses }: {
       if (!res.ok) throw new Error('Failed to load reports')
       const j = await res.json()
       setReports(j.reports || [])
+      setPilot(j.reimbursementPilot === true)
     } catch (err: any) {
       setError(err.message || 'Failed to load expense reports')
     } finally {
@@ -343,13 +348,14 @@ export default function ExpensesTab({ member, assignments, legacyExpenses }: {
 
   // ---------- create trip ----------
   const createTrip = async () => {
-    if (!tripForm.title.trim() || creating) return
+    if (!tripForm.title.trim() || !tripForm.client_id || creating) return
     setCreating(true); setError(null)
     try {
       const res = await fetch('/api/expense-reports', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          action: 'create', ...tripForm, client_id: tripForm.client_id || null,
+          action: 'create', ...tripForm, client_id: tripForm.client_id === 'internal' ? null : tripForm.client_id,
+          internal_trip: tripForm.client_id === 'internal',
           // Other-type reports carry no trip window
           trip_start: reportType === 'travel' ? tripForm.trip_start : '',
           trip_end: reportType === 'travel' ? tripForm.trip_end : '',
@@ -364,14 +370,71 @@ export default function ExpensesTab({ member, assignments, legacyExpenses }: {
     } catch (err: any) { setError(err.message) } finally { setCreating(false) }
   }
 
+  const downloadReport = async () => {
+    if (!activeReport || pdfBusy) return
+    setPdfBusy(true)
+    setError(null)
+    try {
+      const response = await fetch('/api/expense-reports/pdf?format=json&report_id=' + activeReport.id)
+      const result = await response.json()
+      if (!response.ok) throw new Error(result.error || 'The PDF is unavailable.')
+      window.location.assign(result.downloadUrl)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'The PDF is unavailable.')
+    } finally {
+      setPdfBusy(false)
+    }
+  }
+
+  const updateTripClient = async (value: string) => {
+    if (!activeReport || !value) return
+    setError(null)
+    try {
+      const response = await fetch('/api/expense-reports', {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          report_id: activeReport.id, client_id: value === 'internal' ? null : value, internal_trip: value === 'internal',
+        }),
+      })
+      const result = await response.json()
+      if (!response.ok) throw new Error(result.error || 'Could not update the trip client.')
+      await loadReports()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not update the trip client.')
+    }
+  }
+
+  const submitReimbursement = async () => {
+    if (!activeReport?.reimbursement_ready || reimbursing) return
+    if (!confirm('Submit this trip for reimbursement for ' + fmtUsd(activeReport.total) + '?')) return
+    setReimbursing(true)
+    setError(null)
+    try {
+      const response = await fetch('/api/expense-reports', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'submit_reimbursement', report_id: activeReport.id }),
+      })
+      const result = await response.json()
+      if (!response.ok) throw new Error(result.error || 'The reimbursement could not be submitted.')
+      await loadReports()
+      flash('Reimbursement submitted.')
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'The reimbursement could not be submitted.')
+    } finally {
+      setReimbursing(false)
+    }
+  }
+
   // ---------- scan / upload ----------
   const handleFile = async (file: File | null) => {
     if (!file || !activeReport || scanning) return
     setScanning(true); setError(null)
+    let uploadedPath: string | null = null
     try {
       const normalized = await normalizeImage(file)
       const path = await uploadReceipt(normalized, member.id)
       if (!path) throw new Error('Upload failed — try again')
+      uploadedPath = path
       const res = await fetch('/api/expenses/scan', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ storage_path: path })
@@ -400,7 +463,10 @@ export default function ExpensesTab({ member, assignments, legacyExpenses }: {
           scan_source: 'scan',
         })
       }
-    } catch (err: any) { setError(err.message) } finally {
+    } catch (err: any) {
+      if (uploadedPath) setLineDraft({ ...emptyDraft(), receipt_url: uploadedPath, scan_source: 'manual' })
+      setError(uploadedPath ? 'The receipt is attached. Enter the details manually.' : err.message)
+    } finally {
       setScanning(false)
       if (cameraRef.current) cameraRef.current.value = ''
       if (fileRef.current) fileRef.current.value = ''
@@ -525,6 +591,19 @@ export default function ExpensesTab({ member, assignments, legacyExpenses }: {
                 <div style={{ fontSize: '11px', color: '#94a3b8' }}>
                   {clientName(activeReport.client_id)}{activeReport.trip_start ? ` · ${fmtDate(activeReport.trip_start)} – ${fmtDate(activeReport.trip_end)}` : ''}{activeReport.description ? ` · "${activeReport.description}"` : ''}
                 </div>
+                    {activeReport.status === 'draft' && (
+                      <label className="mt-2 block text-xs">
+                        Trip client
+                        <select className="mt-1 block rounded border border-slate-300 p-1 text-xs"
+                          value={activeReport.client_id || (activeReport.internal_trip ? 'internal' : '')}
+                          onChange={event => updateTripClient(event.target.value)}>
+                          <option value="" disabled>Choose client or Internal travel</option>
+                          <option value="internal">Internal travel</option>
+                          {clients.map(client => <option key={client.id} value={client.id}>{client.name}</option>)}
+                        </select>
+                      </label>
+                    )}
+
               </div>
             </div>
             <ReportBadge status={activeReport.status} />
@@ -639,11 +718,28 @@ export default function ExpensesTab({ member, assignments, legacyExpenses }: {
                     <button style={{ ...btnGhost, borderColor: '#fecaca', color: '#b91c1c' }} onClick={() => deleteReport(activeReport.id)}>Delete draft report</button>
                   </>
                 ) : (
-                  <span style={{ fontSize: '11px', color: '#94a3b8', lineHeight: 1.55 }}>
-                    Submitted {activeReport.submitted_at ? fmtDate(activeReport.submitted_at.split('T')[0]) : ''}.{' '}
-                    {activeReport.status === 'approved' && !activeReport.invoice_id ? 'Approved — add it to your monthly invoice from the Invoices tab before the last day of the month.' : ''}
-                    {activeReport.status === 'invoiced' ? `Invoiced ${activeReport.invoiced_at ? fmtDate(activeReport.invoiced_at.split('T')[0]) : ''}.` : ''}
-                  </span>
+                  <>
+                    <button style={btnGhost} disabled={pdfBusy} onClick={downloadReport}>
+                      {pdfBusy ? 'Preparing PDF…' : 'Download expense report'}
+                    </button>
+                    {pilot && activeReport.reimbursement_ready && (
+                      <button style={btnPri} disabled={reimbursing} onClick={submitReimbursement}>
+                        {reimbursing ? 'Submitting…' : 'Submit reimbursement — ' + fmtUsd(activeReport.total)}
+                      </button>
+                    )}
+                    {activeReport.reimbursement_status && (
+                      <p className="text-xs text-slate-600">
+                        Reimbursement {activeReport.reimbursement_status}
+                        {activeReport.reimbursement_note ? ' · ' + activeReport.reimbursement_note : ''}
+                      </p>
+                    )}
+                    {activeReport.status === 'approved' && !activeReport.invoice_id && (
+                      <span style={{ fontSize: '11px', color: '#64748b' }}>
+                        {!activeReport.reimbursement_ready ? 'This trip requires administrator reconciliation before reimbursement.'
+                          : !pilot ? 'Approved. Include it on an invoice for this client.' : ''}
+                      </span>
+                    )}
+                  </>
                 )}
               </div>
             </div>
@@ -682,7 +778,8 @@ export default function ExpensesTab({ member, assignments, legacyExpenses }: {
                   <div>
                     <label style={flabStyle}>Client</label>
                     <select style={{ ...inputStyle, cursor: 'pointer' }} value={tripForm.client_id} onChange={e => setTripForm(p => ({ ...p, client_id: e.target.value }))}>
-                      <option value="">Internal / no client</option>
+                      <option value="" disabled>Choose client or Internal travel</option>
+                      <option value="internal">Internal travel</option>
                       {clients.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
                     </select>
                   </div>
@@ -703,7 +800,7 @@ export default function ExpensesTab({ member, assignments, legacyExpenses }: {
                   <label style={flabStyle}>What is this report for?</label>
                   <input style={inputStyle} value={tripForm.description} placeholder="e.g. Substation commissioning support · software reimbursement" onChange={e => setTripForm(p => ({ ...p, description: e.target.value }))} />
                 </div>
-                <button style={{ ...btnPri, opacity: creating || !tripForm.title.trim() ? 0.5 : 1 }} disabled={creating || !tripForm.title.trim()} onClick={createTrip}>
+                <button style={{ ...btnPri, opacity: creating || !tripForm.title.trim() ? 0.5 : 1 }} disabled={creating || !tripForm.title.trim() || !tripForm.client_id} onClick={createTrip}>
                   {creating ? <><Loader2 size={13} className="animate-spin" /> Creating…</> : 'Create report'}
                 </button>
               </div>

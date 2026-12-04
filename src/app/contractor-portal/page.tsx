@@ -355,6 +355,9 @@ export default function ContractorPortal() {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [activeTab, setActiveTab] = useState<'time' | 'expenses' | 'invoices' | 'history' | 'analytics' | 'profile'>('time')
+  useEffect(() => {
+    if (typeof window !== 'undefined' && new URLSearchParams(window.location?.search).get('tab') === 'expenses') setActiveTab('expenses')
+  }, [])
 
   // Time
   const [weekDate, setWeekDate] = useState(new Date())
@@ -587,7 +590,7 @@ export default function ContractorPortal() {
       const { data: expData } = await supabase.from('contractor_expenses').select('*').eq('team_member_id', md.id).order('date', { ascending: false }).limit(50)
       setExpenses(expData || [])
 
-      const { data: invData } = await invoiceStore.from('contractor_invoices').select('*, contractor_invoice_lines(*)').eq('team_member_id', md.id).order('invoice_date', { ascending: false }).limit(20)
+      const { data: invData } = await invoiceStore.from('contractor_invoices').select('*, contractor_invoice_lines(*)').eq('invoice_purpose', 'service').eq('team_member_id', md.id).order('invoice_date', { ascending: false }).limit(20)
       setInvoices(invData || [])
 
       setStep('portal')
@@ -801,7 +804,7 @@ export default function ContractorPortal() {
       const res = await fetch('/api/expense-reports')
       if (!res.ok) return
       const j = await res.json()
-      setApprovedReports((j.reports || []).filter((r: any) => r.status === 'approved' && !r.invoice_id))
+      setApprovedReports(j.reimbursementPilot ? [] : (j.reports || []).filter((r: any) => r.reimbursement_ready))
     } catch (err) { console.warn('loadApprovedReports failed:', err) }
   }
   useEffect(() => { if (activeTab === 'invoices' && member) loadApprovedReports() }, [activeTab, member])
@@ -829,6 +832,10 @@ export default function ContractorPortal() {
       if (billingLoading || billingError) throw new Error(billingError || 'Wait for billing settings to load.')
       if (!invoiceForm.client_id || (invoiceForm.client_id==='all' && !pooledEligible) || needsInvoiceProject && !invoiceProject) throw new Error('Choose the client and project for this invoice.')
       const enteredAmount = parseFloat(invoiceForm.amount || '0')
+      const wrongClient = approvedReports.some(r => includedReports.has(r.id) && (pooledInvoice
+        ? !assignments.some(assignment => assignment.client_id === r.client_id)
+        : r.client_id !== invoiceForm.client_id))
+      if (wrongClient) throw new Error('Remove any trip that belongs to a different client before submitting.')
       if (enteredAmount + includedExpensesTotal <= 0) { setError('Please enter a valid amount'); setSubmittingInvoice(false); return }
 
       let receiptUrl: string | null = null
@@ -880,7 +887,7 @@ export default function ContractorPortal() {
         body: JSON.stringify({ type: 'invoice', id: inv.id, status: 'submitted' })
       }).catch(err => console.warn('Invoice notification failed:', err))
       setShowInvoiceForm(false); setInvoiceForm({ invoice_number: '', payment_terms: 'NET30', notes: '', client_id: 'all', amount: '' }); setInvoiceFile(null); setInvoiceDistribution([])
-      const { data: invData } = await invoiceStore.from('contractor_invoices').select('*, contractor_invoice_lines(*)').eq('team_member_id', member.id).order('invoice_date', { ascending: false }).limit(20)
+      const { data: invData } = await invoiceStore.from('contractor_invoices').select('*, contractor_invoice_lines(*)').eq('invoice_purpose', 'service').eq('team_member_id', member.id).order('invoice_date', { ascending: false }).limit(20)
       setInvoices(invData || [])
     } catch (err: any) { setError(err.message || 'Failed to submit invoice') } finally { setSubmittingInvoice(false) }
   }
@@ -906,7 +913,7 @@ export default function ContractorPortal() {
       try {
         const { data: timeData } = await supabase.from('time_entries').select('id, project_id, hours, billable_hours, description, date, created_at').eq('contractor_id', member.id).gte('date', historyRange.start).lte('date', historyRange.end).order('date', { ascending: false })
         const { data: expData } = await supabase.from('contractor_expenses').select('*').eq('team_member_id', member.id).neq('status', 'rejected').neq('status', 'draft').gte('date', historyRange.start).lte('date', historyRange.end).order('date', { ascending: false })
-        const { data: invData } = await invoiceStore.from('contractor_invoices').select('*, contractor_invoice_lines(*)').eq('team_member_id', member.id).lte('period_end', historyRange.end).gte('period_end', historyRange.start).order('invoice_date', { ascending: false })
+        const { data: invData } = await invoiceStore.from('contractor_invoices').select('*, contractor_invoice_lines(*)').eq('invoice_purpose', 'service').eq('team_member_id', member.id).lte('period_end', historyRange.end).gte('period_end', historyRange.start).order('invoice_date', { ascending: false })
         setHistoryTime(timeData || []); setHistoryExpenses(expData || []); setHistoryInvoices(invData || [])
       } catch (err) { console.error('History load error:', err) }
       finally { setHistoryLoading(false) }
@@ -995,7 +1002,7 @@ export default function ContractorPortal() {
         const { data: timeData } = await supabase.from('time_entries').select('id, project_id, hours, billable_hours, date, status').eq('contractor_id', member.id).gte('date', analyticsRange.start).lte('date', analyticsRange.end).order('date', { ascending: true })
         setAnalyticsTime((timeData || []).filter((e: any) => (e.status || 'submitted') !== 'draft'))
         // Invoice analytics follow the billing closing month, independently of issue/payment dates.
-        const { data: invData } = await invoiceStore.from('contractor_invoices').select('id, invoice_date, total_amount, status, period_start, period_end, client_id, contractor_invoice_lines(*)').eq('team_member_id', member.id).gte('period_end', analyticsRange.start).lte('period_end', analyticsRange.end).order('period_end', { ascending: true })
+        const { data: invData } = await invoiceStore.from('contractor_invoices').select('id, invoice_date, total_amount, status, period_start, period_end, client_id, contractor_invoice_lines(*)').eq('invoice_purpose', 'service').eq('team_member_id', member.id).gte('period_end', analyticsRange.start).lte('period_end', analyticsRange.end).order('period_end', { ascending: true })
         setAnalyticsInvoicesA(invData || [])
         // Expenses by expense date; rejected excluded from all sums
         const { data: expData } = await supabase.from('contractor_expenses').select('id, date, category, amount, status, client_id').eq('team_member_id', member.id).gte('date', analyticsRange.start).lte('date', analyticsRange.end).order('date', { ascending: true })

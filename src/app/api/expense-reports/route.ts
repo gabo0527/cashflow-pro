@@ -40,17 +40,41 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { readSessionFromCookie, getSupabaseAdmin } from '@/lib/contractor-auth'
 import { sendAdminExpenseSubmittedEmail } from '@/lib/email'
+import { explicitContractorProjects } from '@/lib/contractor-project-access'
+import { receiptPaths } from '@/lib/expense-report-pdf'
+import { expenseReportDownload, validateExpenseReportDocument } from '@/lib/expense-report-document'
+import { tripReimbursementEnabled } from '@/lib/trip-reimbursement'
 
 export const dynamic = 'force-dynamic'
+export const maxDuration = 60
 
 const REPORT_COLUMNS =
-  'id, client_id, title, description, status, trip_start, trip_end, invoice_id, invoiced_at, submitted_at, approved_at, review_note, created_at'
+  'id, client_id, internal_trip, title, description, status, trip_start, trip_end, invoice_id, invoiced_at, submitted_at, approved_at, review_note, created_at'
 const LINE_COLUMNS =
   'id, report_id, date, description, merchant, category, amount, currency, original_amount, fx_rate, fx_date, line_items, receipt_url, status, scan_source'
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/
 const cleanText = (v: any, max: number) => (typeof v === 'string' && v.trim().length > 0 ? v.trim().slice(0, max) : null)
-const cleanDate = (v: any) => (typeof v === 'string' && DATE_RE.test(v) ? v : null)
+const cleanDate = (value: unknown) => {
+  if (typeof value !== 'string' || !DATE_RE.test(value)) return null
+  const date = new Date(value + 'T00:00:00Z')
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value ? value : null
+}
+
+async function tripClient(db: ReturnType<typeof getSupabaseAdmin>, contractorId: string, clientId: unknown, internal: unknown) {
+  const { data: member } = await db.from('team_members').select('company_id').eq('id', contractorId).eq('status', 'active').single()
+  if (!member?.company_id) return null
+  if (internal === true && clientId == null) return { companyId: member.company_id, clientId: null, internal: true }
+  if (typeof clientId !== 'string' || !/^[0-9a-f-]{36}$/i.test(clientId) || internal === true) return null
+  const [projects, assignments, client] = await Promise.all([
+    db.from('projects').select('id, client_id, status, is_active, company_id').eq('company_id', member.company_id).eq('client_id', clientId),
+    db.from('team_project_assignments').select('project_id, is_active, company_id').eq('team_member_id', contractorId).eq('company_id', member.company_id),
+    db.from('clients').select('id').eq('id', clientId).eq('company_id', member.company_id).maybeSingle(),
+  ])
+  if (!client.data || projects.error || assignments.error ||
+    !explicitContractorProjects(projects.data || [], assignments.data || [], member.company_id).length) return null
+  return { companyId: member.company_id, clientId, internal: false }
+}
 
 // ------------------------------------------------------------
 // GET — list reports with lines and totals
@@ -90,13 +114,26 @@ export async function GET() {
     })
   }
 
+  const invoiceIds = (reports || []).flatMap(report => report.invoice_id ? [report.invoice_id] : [])
+  const { data: reimbursements, error: reimbursementError } = invoiceIds.length
+    ? await supabase.from('contractor_invoices').select('id, status, notes').in('id', invoiceIds)
+      .eq('team_member_id', session.contractorId).eq('invoice_purpose', 'expense_reimbursement')
+    : { data: [], error: null }
+  if (reimbursementError) return NextResponse.json({ error: 'Failed to load reimbursement status' }, { status: 500 })
+  const reimbursementsById = new Map((reimbursements || []).map(invoice => [invoice.id, invoice]))
   const withTotals = (reports || []).map((r: any) => {
     const lines = linesByReport[r.id] || []
-    const total = Math.round(lines.reduce((s: number, ln: any) => s + (ln.amount || 0), 0) * 100) / 100
-    return { ...r, lines, line_count: lines.length, total }
+    const total = lines.reduce((sum, line) => sum + Math.round(Number(line.amount) * 100), 0) / 100
+    const reimbursement = reimbursementsById.get(r.invoice_id)
+    return { ...r, lines, line_count: lines.length, total,
+      reimbursement_status: reimbursement?.status,
+      reimbursement_note: reimbursement?.status === 'rejected' ? reimbursement.notes : null,
+      reimbursement_ready: r.status === 'approved' && !r.invoice_id && lines.length > 0 &&
+        lines.every(line => line.status === 'approved') && (!!r.client_id || r.internal_trip === true),
+    }
   })
 
-  return NextResponse.json({ reports: withTotals })
+  return NextResponse.json({ reports: withTotals, reimbursementPilot: tripReimbursementEnabled(session.contractorId) })
 }
 
 // ------------------------------------------------------------
@@ -120,23 +157,24 @@ export async function POST(request: NextRequest) {
     const title = cleanText(body.title, 140)
     if (!title) return NextResponse.json({ error: 'Title is required' }, { status: 400 })
 
-    // company_id comes from the contractor's own record, never the client
-    const { data: member } = await supabase
-      .from('team_members')
-      .select('company_id')
-      .eq('id', session.contractorId)
-      .single()
+    const client = await tripClient(supabase, session.contractorId, body.client_id, body.internal_trip)
+    if (!client) return NextResponse.json({ error: 'Choose an assigned client or Internal travel.' }, { status: 400 })
+    const start = cleanDate(body.trip_start)
+    const end = cleanDate(body.trip_end)
+    if ((body.trip_start && !start) || (body.trip_end && !end)) return NextResponse.json({ error: 'Choose valid trip dates.' }, { status: 400 })
+    if (start && end && start > end) return NextResponse.json({ error: 'Trip end must be on or after trip start.' }, { status: 400 })
 
     const { data, error } = await supabase
       .from('expense_reports')
       .insert({
         team_member_id: session.contractorId,
-        company_id: member?.company_id || null,
-        client_id: typeof body.client_id === 'string' && body.client_id.length > 0 ? body.client_id : null,
+        company_id: client.companyId,
+        client_id: client.clientId,
+        internal_trip: client.internal,
         title,
         description: cleanText(body.description, 1000),
-        trip_start: cleanDate(body.trip_start),
-        trip_end: cleanDate(body.trip_end),
+        trip_start: start,
+        trip_end: end,
         status: 'draft',
       })
       .select(REPORT_COLUMNS)
@@ -156,59 +194,32 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Missing report_id' }, { status: 400 })
     }
 
-    const { data: report, error: re } = await supabase
-      .from('expense_reports')
-      .select('id, title, description, status')
-      .eq('id', reportId)
-      .eq('team_member_id', session.contractorId)
-      .single()
-    if (re || !report) return NextResponse.json({ error: 'Report not found' }, { status: 404 })
-    if (report.status !== 'draft') {
-      return NextResponse.json({ error: 'Only draft reports can be submitted' }, { status: 400 })
+    const { data: report } = await supabase.from('expense_reports')
+      .select('id, title, description, status, company_id, team_member_id, client_id, internal_trip, trip_start, trip_end, submitted_at')
+      .eq('id', reportId).eq('team_member_id', session.contractorId).maybeSingle()
+    if (!report) return NextResponse.json({ error: 'Report not found' }, { status: 404 })
+    if (report.status === 'submitted') return NextResponse.json({ ok: true, status: 'submitted' })
+    if (report.status !== 'draft') return NextResponse.json({ error: 'Only draft reports can be submitted.' }, { status: 409 })
+    if (!await tripClient(supabase, session.contractorId, report.client_id, report.internal_trip)) {
+      return NextResponse.json({ error: 'Choose an assigned client or Internal travel before submitting.' }, { status: 400 })
     }
 
-    const { data: lines, error: le } = await supabase
-      .from('contractor_expenses')
-      .select('id, amount')
-      .eq('team_member_id', session.contractorId)
-      .eq('report_id', reportId)
-    if (le) {
-      console.error('expense-reports submit lines error:', le)
-      return NextResponse.json({ error: 'Failed to read report lines' }, { status: 500 })
+    try { await validateExpenseReportDocument(supabase, report) }
+    catch (error) {
+      return NextResponse.json({ error: error instanceof Error ? error.message : 'The trip PDF could not be created.' }, { status: 422 })
     }
-    if (!lines || lines.length === 0) {
-      return NextResponse.json({ error: 'Add at least one expense before submitting' }, { status: 400 })
-    }
+    const { data: result, error } = await supabase.rpc('submit_trip_report', {
+      p_report_id: reportId, p_member_id: session.contractorId,
+    })
+    if (error) return NextResponse.json({ error: error.code === 'P0001' ? error.message : 'The trip could not be submitted.' }, { status: 409 })
+    const { total, count, changed } = result
+    if (!changed) return NextResponse.json({ ok: true, status: 'submitted', total })
 
     const now = new Date().toISOString()
-
-    const { error: ue } = await supabase
-      .from('contractor_expenses')
-      .update({ status: 'submitted', submitted_at: now })
-      .eq('team_member_id', session.contractorId)
-      .eq('report_id', reportId)
-    if (ue) {
-      console.error('expense-reports submit lines update error:', ue)
-      return NextResponse.json({ error: 'Failed to submit report' }, { status: 500 })
-    }
-
-    const { error: se } = await supabase
-      .from('expense_reports')
-      .update({ status: 'submitted', submitted_at: now, updated_at: now })
-      .eq('id', reportId)
-      .eq('team_member_id', session.contractorId)
-    if (se) {
-      console.error('expense-reports submit update error:', se)
-      return NextResponse.json({ error: 'Failed to submit report' }, { status: 500 })
-    }
-
-    // ONE admin notification per report — never per receipt.
-    // Non-blocking: a mail hiccup must not fail the submission.
-    const total = Math.round(lines.reduce((s: number, ln: any) => s + (ln.amount || 0), 0) * 100) / 100
     sendAdminExpenseSubmittedEmail({
       contractorName: session.name,
       contractorEmail: session.email,
-      expenseDescription: `Expense report: ${report.title} (${lines.length} item${lines.length === 1 ? '' : 's'})`,
+      expenseDescription: `Expense report: ${report.title} (${count} item${count === 1 ? '' : 's'})`,
       expenseAmount: total,
       expenseDate: now.split('T')[0],
       category: 'Expense report',
@@ -271,6 +282,10 @@ export async function POST(request: NextRequest) {
           .slice(0, 50)
       : null
 
+    const receipt = cleanText(body.receipt_url, 2000)
+    if (receiptPaths(receipt).some(path => !path.startsWith('expenses/' + session.contractorId + '/') || path.includes('..'))) {
+      return NextResponse.json({ error: 'Choose a receipt uploaded to your trip.' }, { status: 400 })
+    }
     const fields = {
       date,
       description,
@@ -282,7 +297,7 @@ export async function POST(request: NextRequest) {
       fx_rate: fxRate,
       fx_date: fxDate,
       line_items: lineItems,
-      receipt_url: cleanText(body.receipt_url, 500),
+      receipt_url: receipt,
       scan_source: body.scan_source === 'scan' ? 'scan' : 'manual',
     }
 
@@ -348,7 +363,32 @@ export async function POST(request: NextRequest) {
 
 
   // ---------- ATTACH TO INVOICE (approved reports only) ----------
+  if (body?.action === 'submit_reimbursement') {
+    if (!tripReimbursementEnabled(session.contractorId)) {
+      return NextResponse.json({ error: 'Trip reimbursement is unavailable for this account.' }, { status: 403 })
+    }
+    if (typeof body.report_id !== 'string') return NextResponse.json({ error: 'Missing report ID.' }, { status: 400 })
+    const { data: trip } = await supabase.from('expense_reports')
+      .select('id, title, status, invoice_id, company_id, team_member_id, client_id, trip_start, trip_end, submitted_at')
+      .eq('id', body.report_id).eq('team_member_id', session.contractorId).maybeSingle()
+    if (!trip) return NextResponse.json({ error: 'Trip not found.' }, { status: 404 })
+    if (!trip.invoice_id && trip.status === 'approved') {
+      try { await expenseReportDownload(supabase, trip) }
+      catch (error) {
+        return NextResponse.json({ error: error instanceof Error ? error.message : 'The trip PDF could not be created.' }, { status: 422 })
+      }
+    }
+    const { data, error } = await supabase.rpc('submit_trip_reimbursement', {
+      p_report_id: trip.id, p_member_id: session.contractorId,
+    })
+    if (error) return NextResponse.json({ error: error.code === 'P0001' ? error.message : 'The reimbursement could not be submitted.' }, { status: 409 })
+    return NextResponse.json({ ok: true, payable: data })
+  }
+
   if (body?.action === 'attach_to_invoice') {
+    if (tripReimbursementEnabled(session.contractorId)) {
+      return NextResponse.json({ error: 'Submit this reimbursement from the trip in Expenses.' }, { status: 403 })
+    }
     const reportId = body.report_id
     const invoiceId = body.invoice_id
     if (typeof reportId !== 'string' || reportId.length === 0 || typeof invoiceId !== 'string' || invoiceId.length === 0) {
@@ -358,7 +398,7 @@ export async function POST(request: NextRequest) {
     // The invoice must belong to this contractor
     const { data: invoice } = await supabase
       .from('contractor_invoices')
-      .select('id, team_member_id')
+      .select('id, team_member_id, client_id, company_id, status, payment_group, billing_snapshot, invoice_purpose')
       .eq('id', invoiceId)
       .eq('team_member_id', session.contractorId)
       .single()
@@ -367,7 +407,7 @@ export async function POST(request: NextRequest) {
     // Load the report + compute its total server-side
     const { data: report } = await supabase
       .from('expense_reports')
-      .select('id, title, client_id, status, invoice_id')
+      .select('id, title, client_id, company_id, status, invoice_id')
       .eq('id', reportId)
       .eq('team_member_id', session.contractorId)
       .single()
@@ -375,11 +415,21 @@ export async function POST(request: NextRequest) {
     if (report.status !== 'approved' || report.invoice_id) {
       return NextResponse.json({ error: 'Only approved, un-invoiced reports can be added to an invoice' }, { status: 400 })
     }
-    const { data: lines } = await supabase
+    if (invoice.company_id !== report.company_id || invoice.invoice_purpose !== 'service' || !['submitted', 'pending'].includes(invoice.status)) {
+      return NextResponse.json({ error: 'Choose an open service invoice from the same company.' }, { status: 400 })
+    }
+    const sameClient = invoice.payment_group === 'pooled_lump_sum'
+      ? invoice.billing_snapshot?.pooled_client_ids?.includes(report.client_id)
+      : invoice.client_id === report.client_id
+    if (!sameClient) return NextResponse.json({ error: 'The invoice and trip must have the same client.' }, { status: 400 })
+    const { data: lines, error: lineError } = await supabase
       .from('contractor_expenses')
-      .select('amount')
+      .select('amount, status')
       .eq('report_id', reportId)
       .eq('team_member_id', session.contractorId)
+    if (lineError || !lines?.length || lines.some(line => line.status !== 'approved')) {
+      return NextResponse.json({ error: 'Trip expenses require reconciliation before reimbursement.' }, { status: 409 })
+    }
     const total = Math.round((lines || []).reduce((s: number, ln: any) => s + (ln.amount || 0), 0) * 100) / 100
     if (!(total > 0)) return NextResponse.json({ error: 'Report has no amount to invoice' }, { status: 400 })
 
@@ -451,11 +501,16 @@ export async function PATCH(request: NextRequest) {
     updates.title = t
   }
   if ('description' in body) updates.description = cleanText(body.description, 1000)
-  if ('client_id' in body) updates.client_id = typeof body.client_id === 'string' && body.client_id.length > 0 ? body.client_id : null
   if ('trip_start' in body) updates.trip_start = cleanDate(body.trip_start)
   if ('trip_end' in body) updates.trip_end = cleanDate(body.trip_end)
 
   const supabase = getSupabaseAdmin()
+  if ('client_id' in body || 'internal_trip' in body) {
+    const client = await tripClient(supabase, session.contractorId, body.client_id, body.internal_trip)
+    if (!client) return NextResponse.json({ error: 'Choose an assigned client or Internal travel.' }, { status: 400 })
+    updates.client_id = client.clientId
+    updates.internal_trip = client.internal
+  }
   const { data, error } = await supabase
     .from('expense_reports')
     .update(updates)
@@ -482,38 +537,10 @@ export async function DELETE(request: NextRequest) {
   const reportId = request.nextUrl.searchParams.get('report_id')
   if (!reportId) return NextResponse.json({ error: 'Missing report_id' }, { status: 400 })
 
-  const supabase = getSupabaseAdmin()
-  const { data: report } = await supabase
-    .from('expense_reports')
-    .select('id, status')
-    .eq('id', reportId)
-    .eq('team_member_id', session.contractorId)
-    .single()
-  if (!report) return NextResponse.json({ error: 'Report not found' }, { status: 404 })
-  if (report.status !== 'draft') {
-    return NextResponse.json({ error: 'Only draft reports can be deleted' }, { status: 400 })
-  }
-
-  // Lines first (FK), then the report
-  const { error: le } = await supabase
-    .from('contractor_expenses')
-    .delete()
-    .eq('team_member_id', session.contractorId)
-    .eq('report_id', reportId)
-  if (le) {
-    console.error('expense-reports DELETE lines error:', le)
-    return NextResponse.json({ error: 'Failed to delete report lines' }, { status: 500 })
-  }
-
-  const { error: se } = await supabase
-    .from('expense_reports')
-    .delete()
-    .eq('id', reportId)
-    .eq('team_member_id', session.contractorId)
-  if (se) {
-    console.error('expense-reports DELETE error:', se)
-    return NextResponse.json({ error: 'Failed to delete report' }, { status: 500 })
-  }
-
+  const { data: removed, error } = await getSupabaseAdmin().rpc('delete_draft_trip', {
+    p_report_id: reportId, p_member_id: session.contractorId,
+  })
+  if (error) return NextResponse.json({ error: 'Failed to delete the trip.' }, { status: 500 })
+  if (!removed) return NextResponse.json({ error: 'Only your draft trips can be deleted.' }, { status: 409 })
   return NextResponse.json({ ok: true })
 }

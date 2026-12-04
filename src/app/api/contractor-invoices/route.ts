@@ -1,3 +1,4 @@
+import { EXPENSE_REIMBURSEMENT } from '@/lib/trip-reimbursement'
 import { pooledInvoiceEligibility } from '@/lib/pooled-invoices'
 import { billingPolicy, billingPeriod, invoiceDueDate } from '@/lib/billing-periods'
 import { readBillingPolicies } from '@/lib/billing-policy-server'
@@ -34,16 +35,16 @@ export async function POST(request: Request) {
       global: { headers: { Authorization: `Bearer ${admin.token}` } }, auth: { persistSession: false, autoRefreshToken: false },
     }) : service
     const filters: any[] = Array.isArray(body.filters) ? body.filters : []
-    if (filters.length > 10 || filters.some(f => !['eq','gte','lte'].includes(f.op) || !['id','invoice_id','team_member_id','period_start','period_end','status'].includes(f.column) || typeof f.value !== 'string')) return fail('Invalid invoice filters.')
+    if (filters.length > 10 || filters.some(f => !['eq','gte','lte'].includes(f.op) || !['id','invoice_id','team_member_id','period_start','period_end','status','invoice_purpose'].includes(f.column) || typeof f.value !== 'string')) return fail('Invalid invoice filters.')
     const isLine = body.table === 'contractor_invoice_lines'
     const id = filters.find(f => f.column === (isLine ? 'invoice_id' : 'id') && f.op === 'eq')?.value
     let allowedInvoiceIds: string[] = []
     if (isLine) {
-      let owned = service.from('contractor_invoices').select('id, status').eq('company_id', companyId)
+      let owned = service.from('contractor_invoices').select('id, status, invoice_purpose').eq('company_id', companyId)
       if (memberId) owned = owned.eq('team_member_id', memberId)
       const { data, error } = await owned
       if (error) throw error
-      allowedInvoiceIds = (data || []).filter(i => !memberId || body.operation === 'select' || ['submitted','pending','rejected'].includes(i.status)).map(i => i.id)
+      allowedInvoiceIds = (data || []).filter(i => body.operation === 'select' || i.invoice_purpose !== EXPENSE_REIMBURSEMENT && (!memberId || ['submitted','pending','rejected'].includes(i.status))).map(i => i.id)
     }
     if (['update','delete'].includes(body.operation) && (!uuid(id) || memberId && body.operation === 'update')) return fail('This invoice operation is not allowed.', 403)
     if (memberId && body.operation === 'delete' && !isLine) {
@@ -138,8 +139,22 @@ export async function POST(request: Request) {
         else if(memberId) values.due_date=invoiceDueDate(values.invoice_date,Number(String(values.payment_terms).match(/\d+/)?.[0] || 30))
       }
       if(!isLine && body.operation==='update') {
-        const {data:existing,error}=await service.from('contractor_invoices').select('payment_basis,status,due_date,client_payment_received_on,client_payment_recorded_at,client_invoice_date,client_net_days,payment_group,invoice_date').eq('id',id).eq('company_id',companyId).single()
+        const {data:existing,error}=await service.from('contractor_invoices').select('payment_basis,status,due_date,client_payment_received_on,client_payment_recorded_at,client_invoice_date,client_net_days,payment_group,invoice_date,invoice_purpose').eq('id',id).eq('company_id',companyId).single()
         if(error || !existing) throw new Error('Invoice not found.')
+        if (existing.invoice_purpose === EXPENSE_REIMBURSEMENT) {
+          if (Object.keys(values).some(field => !['status', 'notes', 'due_date'].includes(field))) {
+            throw new Error('Edit reimbursement status and payment date from Expenses.')
+          }
+          if (values.status && values.status !== existing.status) {
+            const transitions: Record<string, string[]> = {
+              submitted: ['approved', 'rejected'], pending: ['approved', 'rejected'],
+              approved: ['scheduled', 'paid', 'rejected'], scheduled: ['paid', 'approved', 'rejected'],
+              rejected: ['submitted'], paid: [],
+            }
+            if (!transitions[existing.status]?.includes(values.status)) throw new Error('That reimbursement status change is unavailable.')
+          }
+          return values
+        }
         if(Object.hasOwn(values,'client_payment_received_on') && values.client_payment_received_on!==existing.client_payment_received_on) {
           if(!admin) throw new Error('Only an administrator can record client payment.')
           values.client_payment_recorded_at=values.client_payment_received_on ? new Date().toISOString() : null

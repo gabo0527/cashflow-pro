@@ -7,7 +7,7 @@ const ts = require('typescript')
 function load(file,mocks={}) {
   const module={exports:{}}
   const source=ts.transpileModule(fs.readFileSync(path.join(__dirname,'..',file),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX,esModuleInterop:true}}).outputText
-  vm.runInThisContext(`(function(require,module,exports){${source}\n})`)(n=>Object.hasOwn(mocks,n)?mocks[n]:['@/lib/pooled-invoices','./pooled-invoices'].includes(n)?load('src/lib/pooled-invoices.ts'):n==='@/lib/payment-planning'?load('src/lib/payment-planning.ts',{'./billing-periods':load('src/lib/billing-periods.ts'),'./payables':load('src/lib/payables.ts')}):n==='@/hooks/useBillingPolicies'?{useBillingPolicies:()=>({policies:[],loading:false,error:''})}:['@/lib/billing-periods','./billing-periods'].includes(n)?load('src/lib/billing-periods.ts'):n==='@/lib/payables'?load('src/lib/payables.ts'):['@/lib/billing-policy-server','./billing-policy-server'].includes(n)?{readBillingPolicies:async()=>[]}:require(n),module,module.exports)
+  vm.runInThisContext(`(function(require,module,exports){${source}\n})`)(n=>Object.hasOwn(mocks,n)?mocks[n]:n==='@/lib/trip-reimbursement'?load('src/lib/trip-reimbursement.ts'):['@/lib/pooled-invoices','./pooled-invoices'].includes(n)?load('src/lib/pooled-invoices.ts'):n==='@/lib/payment-planning'?load('src/lib/payment-planning.ts',{'./billing-periods':load('src/lib/billing-periods.ts'),'./payables':load('src/lib/payables.ts')}):n==='@/hooks/useBillingPolicies'?{useBillingPolicies:()=>({policies:[],loading:false,error:''})}:['@/lib/billing-periods','./billing-periods'].includes(n)?load('src/lib/billing-periods.ts'):n==='@/lib/payables'?load('src/lib/payables.ts'):['@/lib/billing-policy-server','./billing-policy-server'].includes(n)?{readBillingPolicies:async()=>[]}:require(n),module,module.exports)
   return module.exports
 }
 const payables=load('src/lib/payables.ts')
@@ -170,6 +170,7 @@ test('real invoice screen defaults to billing month and separates payment planni
   const rows=[{...base,id:'pool',invoice_number:'COMBINED-LS',status:'approved',payment_group:'pooled_lump_sum',invoice_date:poolIssue.toISOString().slice(0,10),contractor_invoice_lines:[{client_id:'overhead'},{client_id:'other'}]},{...base,id:'current',invoice_number:'DUE-THIS-WINDOW',status:'approved',due_date:today},{...base,id:'future',invoice_number:'FUTURE-PAYMENT',status:'pending',due_date:nextMonth.toISOString().slice(0,10)},{...base,id:'old-approved',invoice_number:'OLD-APPROVED',status:'approved'},{...base,id:'old-scheduled',invoice_number:'OLD-SCHEDULED',status:'scheduled'},{...base,id:'paid',invoice_number:'PAID-CURRENT',status:'paid',period_start:`${month}-01`,period_end:today}]
   const fixture={team_members:[{id:'shannon',name:'Shannon Rybecky',email:'shannon@example.test'}],clients:[{id:'overhead',name:'Mano CG'}],projects:[],contractor_expenses:[],contractor_invoice_status_events:[{id:'history',invoice_id:'old-approved',from_status:'pending',to_status:'approved',changed_at:'2026-11-03T15:00:00Z',actor_label:'kathia@manocg.com'}]}
   rows.push(
+    {...base,id:'expense-payable',invoice_number:'EXP-PILOT',invoice_purpose:'expense_reimbursement',status:'submitted',period_start:`${month}-01`,period_end:today},
     {...base,id:'cross-closing',invoice_number:'CROSS-CLOSING',status:'approved',period_start:previous.start,period_end:today,due_date:nextMonth.toISOString().slice(0,10)},
     {...base,id:'old-paid',invoice_number:'PAID-HISTORICAL',status:'paid'},
     {...base,id:'old-rejected',invoice_number:'REJECTED-HISTORICAL',status:'rejected'},
@@ -178,8 +179,13 @@ test('real invoice screen defaults to billing month and separates payment planni
     {...base,id:'pooled-paid',invoice_number:'PAID-COMBINED',status:'paid',payment_group:'pooled_lump_sum'}
   )
   const db={auth:{getSession:async()=>({data:{session:{access_token:'test'}}})},from(table){const q={then(resolve){resolve({data:fixture[table]||[],error:null})}};for(const k of ['select','order','eq','range'])q[k]=()=>q;return q}}
+  const trip = {id:'pilot-trip',invoice_id:'expense-payable',team_member_id:'shannon',client_id:'overhead',title:'Pilot client trip',status:'invoiced',trip_start:today}
+  fixture.contractor_expenses = ['Airfare','Meal','Taxi'].map((description,index)=>({
+    id:'receipt-'+index, report_id:trip.id, team_member_id:'shannon', client_id:'overhead', group_id:'overhead',
+    amount:10+index,date:today,description,status:'approved',
+  }))
   const oldFetch=global.fetch
-  global.fetch=async(url)=>({ok:true,json:async()=>url==='/api/contractor-invoices'?{data:rows}:url.startsWith('/api/invoice-followups')?{rows:[]}:{reports:[]}})
+  global.fetch=async(url)=>({ok:true,json:async()=>url==='/api/contractor-invoices'?{data:rows}:url.startsWith('/api/invoice-followups')?{rows:[]}:{reports:[trip]}})
   const invoiceClient=load('src/lib/invoice-client.ts')
   const component=load('src/app/contractor-management/page.tsx',{'@supabase/supabase-js':{createClient:()=>db},'@/lib/invoice-client':invoiceClient,'@/lib/payables':payables,'@/components/InvoiceFollowups':load('src/components/InvoiceFollowups.tsx',{'@/lib/payables':payables}),'@/components/workspace/PageHeader':load('src/components/workspace/PageHeader.tsx'),'./OnboardingReview':{default:()=>null}}).default
   let renderer
@@ -192,6 +198,12 @@ test('real invoice screen defaults to billing month and separates payment planni
     assert.match(text(),/FUTURE-PAYMENT/);assert.match(text(),/PAID-HISTORICAL/);assert.match(text(),/COMBINED-LS/)
     assert.equal(renderer.root.findAllByProps({'aria-label':'Payment window preset'}).length,0)
     assert.doesNotMatch(text(),/PAID-CURRENT|CROSS-CLOSING/)
+    assert.doesNotMatch(text(),/EXP-PILOT|Pilot client trip/)
+    await act(async()=>topButton('Expenses').props.onClick())
+    assert.match(text(),/Pilot client trip/)
+    assert.equal(renderer.root.findAll(node=>node.type==='button'&&node.children.includes('Approve reimbursement')).length,1)
+    assert.equal(renderer.root.findAll(node=>node.type==='summary'&&node.children.includes('View receipt details')).length,1)
+    await act(async()=>topButton('AP Invoices').props.onClick())
     await act(async()=>renderer.root.findByProps({'aria-label':'Review billing month'}).props.onChange({target:{value:month}}))
     assert.match(text(),/CROSS-CLOSING/);assert.match(text(),/PAID-CURRENT/);assert.doesNotMatch(text(),/PAID-HISTORICAL/)
     await act(async()=>topButton('Payment planning').props.onClick())

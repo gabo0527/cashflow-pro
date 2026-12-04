@@ -14,7 +14,7 @@ export async function invoiceObligations(db: ReturnType<typeof getSupabaseAdmin>
     db.from('team_members').select('id,name,email,start_date').eq('company_id',companyId).eq('status','active').eq('employment_type','contractor'),
     db.from('team_project_assignments').select('team_member_id,project_id,start_date,end_date,is_active').eq('company_id',companyId),
     db.from('projects').select('id,client_id,name,status,start_date,end_date').eq('company_id',companyId),
-    db.from('contractor_invoices').select('id,team_member_id,client_id,status,period_start,period_end,payment_group,billing_snapshot,contractor_invoice_lines(client_id,project_id)').eq('company_id',companyId).lte('period_start',monthEnd).gte('period_end',earliest),
+    db.from('contractor_invoices').select('id,team_member_id,client_id,status,period_start,period_end,payment_group,billing_snapshot,contractor_invoice_lines(client_id,project_id)').eq('invoice_purpose', 'service').eq('company_id',companyId).lte('period_start',monthEnd).gte('period_end',earliest),
     db.from('invoice_business_holidays').select('day').eq('company_id',companyId),
     db.from('contractor_invoice_obligations').select('*').eq('company_id',companyId).eq('period_start',month),
     readBillingPolicies(db,companyId),

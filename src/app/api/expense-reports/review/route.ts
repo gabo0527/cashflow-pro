@@ -17,32 +17,22 @@
 // ============================================================
 
 import { NextRequest, NextResponse } from 'next/server'
-import { getSupabaseAdmin } from '@/lib/contractor-auth'
-import { isAdminEmail } from '@/lib/admin-allowlist'
+import { adminContext } from '@/lib/admin-context'
 
 export const dynamic = 'force-dynamic'
-
-async function verifyAdmin(req: NextRequest): Promise<string | null> {
-  const auth = req.headers.get('authorization') || ''
-  const token = auth.replace('Bearer ', '').trim()
-  if (!token) return null
-  const admin = getSupabaseAdmin()
-  const { data, error } = await admin.auth.getUser(token)
-  if (error || !data.user?.email) return null
-  return isAdminEmail(data.user.email) ? data.user.email : null
-}
 
 // ------------------------------------------------------------
 // GET — all reports for the admin Expenses view
 // ------------------------------------------------------------
 export async function GET(req: NextRequest) {
-  const adminEmail = await verifyAdmin(req)
-  if (!adminEmail) return NextResponse.json({ error: 'Not authorized' }, { status: 401 })
+  const admin = await adminContext(req)
+  if (!admin) return NextResponse.json({ error: 'Not authorized' }, { status: 401 })
 
-  const supabase = getSupabaseAdmin()
+  const supabase = admin.db
   const { data, error } = await supabase
     .from('expense_reports')
     .select('id, team_member_id, client_id, title, description, status, billable, trip_start, trip_end, invoice_id, invoiced_at, submitted_at, approved_at, review_note, created_at')
+    .eq('company_id', admin.companyId).neq('status', 'draft')
     .order('created_at', { ascending: false })
 
   if (error) {
@@ -56,8 +46,8 @@ export async function GET(req: NextRequest) {
 // POST — approve / reject / set_billable
 // ------------------------------------------------------------
 export async function POST(req: NextRequest) {
-  const adminEmail = await verifyAdmin(req)
-  if (!adminEmail) return NextResponse.json({ error: 'Not authorized' }, { status: 401 })
+  const admin = await adminContext(req)
+  if (!admin) return NextResponse.json({ error: 'Not authorized' }, { status: 401 })
 
   let body: { report_id?: string; action?: string; billable?: boolean; note?: string }
   try {
@@ -72,11 +62,11 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Missing report_id or action' }, { status: 400 })
   }
 
-  const supabase = getSupabaseAdmin()
+  const supabase = admin.db
   const { data: report, error: re } = await supabase
     .from('expense_reports')
     .select('id, team_member_id, status')
-    .eq('id', reportId)
+    .eq('id', reportId).eq('company_id', admin.companyId)
     .single()
   if (re || !report) return NextResponse.json({ error: 'Report not found' }, { status: 404 })
 
@@ -112,29 +102,11 @@ export async function POST(req: NextRequest) {
 
   const newStatus = action === 'approve' ? 'approved' : 'rejected'
 
-  // Lines first: if this fails, the report stays 'submitted' and the
-  // action can simply be retried — never a half-decided state where
-  // the report is approved but its lines are not.
-  const { error: le } = await supabase
-    .from('contractor_expenses')
-    .update({ status: newStatus })
-    .eq('report_id', reportId)
-    .eq('team_member_id', report.team_member_id)
-  if (le) {
-    console.error('review lines update error:', le)
-    return NextResponse.json({ error: 'Failed to update report lines — retry the action' }, { status: 500 })
-  }
-
-  const updates: Record<string, any> = { status: newStatus, review_note: note, updated_at: now }
-  if (action === 'approve') {
-    updates.approved_at = now
-    if (typeof body.billable === 'boolean') updates.billable = body.billable
-  }
-  const { error: se } = await supabase.from('expense_reports').update(updates).eq('id', reportId)
-  if (se) {
-    console.error('review report update error:', se)
-    return NextResponse.json({ error: 'Lines updated but report update failed — retry the action' }, { status: 500 })
-  }
-
+  const { data: changed, error } = await supabase.rpc('review_trip_report', {
+    p_report_id: reportId, p_company_id: admin.companyId, p_status: newStatus,
+    p_note: note, p_billable: typeof body.billable === 'boolean' ? body.billable : null,
+  })
+  if (error) return NextResponse.json({ error: 'The trip review could not be saved.' }, { status: 500 })
+  if (!changed) return NextResponse.json({ error: 'The trip was already reviewed.' }, { status: 409 })
   return NextResponse.json({ ok: true, status: newStatus, approved_at: action === 'approve' ? now : null })
 }

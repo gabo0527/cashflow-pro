@@ -75,6 +75,7 @@ export async function GET(request: Request) {
       const { data: existingInvoice } = await supabase
         .from("contractor_invoices")
         .select("id, status")
+        .eq("invoice_purpose", "service")
         .eq("team_member_id", contractor.id)
         .gte("period_start", periodStart)
         .lte("period_start", periodEnd)

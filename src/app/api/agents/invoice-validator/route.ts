@@ -49,7 +49,7 @@ async function validateInvoice(invoiceId: string, companyId: string): Promise<Va
     .from('contractor_invoices')
     .select('*, contractor_invoice_lines(*)')
     .eq('id', invoiceId)
-    .eq('company_id', companyId)
+    .eq('invoice_purpose', 'service').eq('company_id', companyId)
     .single()
 
   if (invErr || !invoice) {
