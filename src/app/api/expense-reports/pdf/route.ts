@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { adminContext } from '@/lib/admin-context'
 import { getSupabaseAdmin, readSessionFromCookie } from '@/lib/contractor-auth'
-import { expenseReportDownload } from '@/lib/expense-report-document'
+import { downloadExpenseReportDocument, expenseReportDownload } from '@/lib/expense-report-document'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 60
@@ -23,11 +23,19 @@ export async function GET(request: NextRequest) {
   if (!report) return NextResponse.json({ error: 'Report not found.' }, { status: 404 })
 
   try {
-    const downloadUrl = await expenseReportDownload(db, report)
     const headers = { 'Cache-Control': 'private, no-store', 'Referrer-Policy': 'no-referrer' }
-    return request.nextUrl.searchParams.get('format') === 'json'
-      ? NextResponse.json({ downloadUrl }, { headers })
-      : NextResponse.redirect(downloadUrl, { status: 303, headers })
+    if (request.nextUrl.searchParams.get('format') === 'json') {
+      const downloadUrl = await expenseReportDownload(db, report)
+      return NextResponse.json({ downloadUrl }, { headers })
+    }
+
+    const { body, filename } = await downloadExpenseReportDocument(db, report)
+    return new Response(body, { headers: {
+      ...headers,
+      'Content-Type': 'application/pdf',
+      'Content-Disposition': 'attachment; filename="' + filename + '"',
+      'X-Content-Type-Options': 'nosniff',
+    } })
   } catch (error) {
     return NextResponse.json({ error: error instanceof Error ? error.message : 'PDF export failed.' }, { status: 422 })
   }
