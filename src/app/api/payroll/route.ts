@@ -4,11 +4,13 @@ import { adminContext } from '@/lib/admin-context'
 import { addMoney, emptyMoney, openingFields, payrollFrequencies, prPayroll, socialCaps } from '@/lib/payroll'
 import type { Money, PayrollEmployee, PayrollRun, RunLine } from '@/lib/payroll'
 import { payrollDocuments } from '@/lib/payroll-pdf'
+import { buildPayrollReport, payrollCsv, reportFields, reportLayouts } from '@/lib/payroll-report'
+import { payrollReportPdf } from '@/lib/payroll-report-pdf'
 
 export const dynamic = 'force-dynamic'
 
 const employeeColumns = 'id,name,employee_code,jurisdiction,frequency,sinot_plan,active'
-const runColumns = 'id,kind,pay_date,period_start,period_end,lines,source_reference'
+const runColumns = 'id,kind,pay_date,period_start,period_end,lines,source_reference,finalized_at'
 const archiveColumns = 'id,pay_date,period_start,period_end,employee_code,kind,filename,note,media_type'
 const json = (data: unknown, status = 200) => NextResponse.json(data, {
   status, headers: { 'Cache-Control': 'private, no-store' },
@@ -112,6 +114,41 @@ export async function POST(request: Request) {
   if (!context) return json({ error: 'Payroll is available to the company owner.' }, 403)
   try {
     const body = await request.json()
+    if (body.action === 'export-report') {
+      const { from, through, employees, fields, layout, format } = body
+      if (!date(from) || !date(through) || through < from || from.slice(0, 4) !== through.slice(0, 4) ||
+          !reportLayouts.includes(layout) || !['csv', 'pdf'].includes(format) ||
+          !Array.isArray(employees) || !employees.every(asId) || employees.length > 200 ||
+          !Array.isArray(fields) || !fields.length || !fields.every(key => reportFields.some(([field]) => field === key))) {
+        throw new InputError('Choose a reporting period in one tax year, a layout, and at least one column.')
+      }
+      const year = from.slice(0, 4)
+      const [runs, settings, company, exceptions] = await Promise.all([
+        history(context, year),
+        context.db.from('company_settings').select('company_name').eq('company_id', context.companyId).maybeSingle(),
+        context.db.from('companies').select('name').eq('id', context.companyId).maybeSingle(),
+        context.db.from('payroll_history_archive').select('pay_date,employee_code')
+          .eq('company_id', context.companyId).eq('published', true).eq('kind', 'review')
+          .gte('pay_date', from).lte('pay_date', through),
+      ])
+      if (settings.error || company.error || exceptions.error) throw settings.error || company.error || exceptions.error
+      const name = settings.data?.company_name || company.data?.name
+      if (!name) throw new InputError('Set the company name before exporting payroll reports.')
+      const employeeCodes = new Set(runs.flatMap(run => run.lines)
+        .filter(line => employees.includes(line.employee.id)).map(line => line.employee.employee_code))
+      const flagged = (exceptions.data || []).filter(item => !employees.length || employeeCodes.has(item.employee_code)).length
+      const report = buildPayrollReport(runs, { from, through, employees, fields, layout })
+      if (!report.entries.length) throw new InputError('There is no payroll for this reporting period and employee selection.')
+      const reportMeta = { name, flagged, generatedAt: new Date().toISOString() }
+      const output = format === 'csv' ? payrollCsv(report, reportMeta) : new Uint8Array(await payrollReportPdf(report, reportMeta))
+      return new Response(output, {
+        headers: {
+          'Content-Type': format === 'csv' ? 'text/csv; charset=utf-8' : 'application/pdf',
+          'Content-Disposition': `attachment; filename="Vantage-withholding-${from}-to-${through}.${format}"`,
+          'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff',
+        },
+      })
+    }
     if (body.action === 'employee') {
       const name = shortText(body.name, 120)
       const employee_code = shortText(body.employee_code, 35).toUpperCase()

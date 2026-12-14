@@ -72,3 +72,49 @@ test('one saved letter-size paystub per employee plus a multipage branded regist
     fs.writeFileSync(path.join(process.env.PAYROLL_SAMPLE_DIR, 'register.pdf'), Buffer.from(docs.register, 'base64'))
   }
 })
+
+const reporting = load('src/lib/payroll-report.ts', { './payroll': engine })
+const { payrollReportPdf } = load('src/lib/payroll-report-pdf.ts', {
+  './payroll': engine, './payroll-report': reporting,
+})
+
+test('withholding totals and exports use pay date, selected employees and recorded amounts', async () => {
+  const a = { id: 'employee-a', name: '=Example Formula', employee_code: '001' }
+  const b = { id: 'employee-b', name: 'María Muñoz', employee_code: '002' }
+  const makeRun = (id, date, rows, extra = {}) => ({
+    id, pay_date: date, period_start: date, period_end: date, finalized_at: '2027-02-01T03:30:00Z',
+    lines: rows.map(([employee, amounts]) => ({
+      employee, current: { ...emptyMoney, ...amounts },
+      ytd: { ...emptyMoney, social: 999999 }, // Reports must never sum statement snapshots.
+    })),
+    ...extra,
+  })
+  const runs = [
+    makeRun('original', '2027-01-10', [[a, { social: 123, pr: 240 }]], { source_reference: 'Imported payroll' }),
+    makeRun('opening', '2027-01-01', [[b, { sinot: 150 }]], { kind: 'opening' }),
+    makeRun('new', '2027-01-30', [[a, { social: 320, pr: 120 }], [b, { social: 724, pr: 88 }]]),
+    makeRun('later', '2027-02-01', [[b, { pr: 89 }]]),
+  ]
+  const selection = { from: '2027-01-01', through: '2027-01-31', employees: [],
+    fields: ['pr', 'social', 'withheld'], layout: 'Company and employees' }
+  const meta = { name: 'Mano CG LLC', flagged: 1, generatedAt: '2027-02-03T13:12:00Z' }
+  const whole = reporting.buildPayrollReport(runs, selection)
+  assert.equal(whole.total.social, 1167)
+  assert.equal(whole.total.pr, 448)
+  assert.equal(engine.totalWithheld(whole.total), 1765)
+  assert.equal(whole.entries.length, 4)
+  assert.deepEqual(whole.balances.map(item => engine.totalWithheld(item.money)), [803, 962])
+  const scoped = reporting.buildPayrollReport(runs, { ...selection, employees: [a.id], layout: 'Payroll detail' })
+  const csv = reporting.payrollCsv(scoped, meta)
+  assert.match(csv, /Selected employees total/)
+  assert.match(csv, /'\=Example Formula/)
+  assert.match(csv, /"Imported payroll",1\.23,2\.40,3\.63/)
+  assert.match(csv, /Jan 31, 2027 at 11:30 PM AST|Jan 31, 2027, 11:30 PM AST/)
+  assert.doesNotMatch(csv, /María Muñoz|8\.12/)
+  assert.match(csv, /1 archived period needs reconciliation/)
+  const pdf = await payrollReportPdf(whole, meta)
+  const restored = await PDFDocument.load(pdf)
+  assert.equal(restored.getTitle(), 'Payroll withholding report')
+  assert.equal(restored.getPageCount(), 1)
+  if (process.env.PAYROLL_SAMPLE_DIR) fs.writeFileSync(path.join(process.env.PAYROLL_SAMPLE_DIR, 'withholding-report.pdf'), pdf)
+})
