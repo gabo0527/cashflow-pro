@@ -38,6 +38,42 @@ interface TeamMember {
   nda_expires?: string; mspa_expires?: string; psa_expires?: string
 }
 interface Assignment { project_id: string; project_name: string; client_id: string; client_name: string; payment_type: string; rate: number }
+interface TimesheetRow { assignment: Assignment; label: string; projectHeading?: string; isScope?: boolean }
+
+const BLACKBIRD_PROJECT_SCOPES = [
+  ['Anthropic', ['Cost', 'Procurement', 'Schedule & Construction']],
+  ['CAN-1', ['Cost', 'Procurement - LLE', 'Procurement - Services', 'Schedule & Construction']],
+  ['P9 - Panthalessa', ['Cost', 'Procurement', 'Schedule & Construction']],
+] as const
+
+const blackbirdScopeNames = new Map<string, { project: string; scope: string }>(
+  BLACKBIRD_PROJECT_SCOPES.flatMap(([project, scopes]) =>
+    scopes.map(scope => [`${project} - ${scope}`, { project, scope }] as const)
+  )
+)
+
+function getTimesheetRows(clientName: string, assignments: Assignment[]): TimesheetRow[] {
+  if (clientName.trim().toLowerCase() !== 'blackbird') {
+    return assignments.map(assignment => ({ assignment, label: assignment.project_name }))
+  }
+
+  const groups = new Map<string, TimesheetRow[]>()
+  for (const assignment of assignments) {
+    // Match known names so standalone projects and multi-part scope names stay intact.
+    const scope = blackbirdScopeNames.get(assignment.project_name)
+    if (!scope) {
+      groups.set(`assignment:${assignment.project_id}`, [{ assignment, label: assignment.project_name }])
+      continue
+    }
+    const key = `project:${scope.project}`
+    const group = groups.get(key)
+    const row = { assignment, label: scope.scope, isScope: true }
+    if (group) group.push(row)
+    else groups.set(key, [{ ...row, projectHeading: scope.project }])
+  }
+  return Array.from(groups.values()).flat()
+}
+
 interface RateCard { team_member_id: string; client_id: string; client_name: string; cost_type: string; cost_amount: number; rate: number }
 type TimeEntryForm = DailyTimeForm
 interface Expense { id: string; date: string; category: string; description: string; amount: number; project_id?: string; client_id?: string; status: string; receipt_url?: string; submitted_at: string }
@@ -431,6 +467,10 @@ export default function ContractorPortal() {
     assignments.forEach(a => { if (!grouped[a.client_id]) grouped[a.client_id] = { clientName: a.client_name, projects: [] }; grouped[a.client_id].projects.push(a) })
     return grouped
   }, [assignments])
+  const timesheetRowsByClient = useMemo(() => Object.fromEntries(
+    Object.entries(assignmentsByClient).map(([id, { clientName, projects }]) => [id, getTimesheetRows(clientName, projects)])
+  ), [assignmentsByClient])
+  const hasGroupedScopes = Object.values(timesheetRowsByClient).some(rows => rows.some(row => row.isScope))
 
   // Build stable color map for clients
   const clientColorMap = useMemo(() => {
@@ -1383,7 +1423,7 @@ export default function ContractorPortal() {
                 <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: '640px' }}>
                   <thead>
                     <tr>
-                      <th style={{ textAlign: 'left', padding: '8px 20px', fontSize: '10px', fontWeight: 600, color: '#94a3b8', textTransform: 'uppercase', letterSpacing: '0.1em', background: '#f8fafc', borderBottom: '1px solid rgba(15,23,42,0.07)' }}>Project</th>
+                      <th scope="col" style={{ textAlign: 'left', padding: '8px 20px', fontSize: '10px', fontWeight: 600, color: '#94a3b8', textTransform: 'uppercase', letterSpacing: '0.1em', background: '#f8fafc', borderBottom: '1px solid rgba(15,23,42,0.07)' }}>{hasGroupedScopes ? 'Project / Scope' : 'Project'}</th>
                       {weekDays.map(d => {
                         const t = new Date()
                         const todayIso = `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`
@@ -1421,7 +1461,7 @@ export default function ContractorPortal() {
                           </tr>
                             )
                           })()}
-                          {!collapsedClients.has(cid) && projects.map(p => {
+                          {!collapsedClients.has(cid) && timesheetRowsByClient[cid].map(({ assignment: p, label, projectHeading, isScope }) => {
                             const entry = timeEntries[p.project_id]
                             const rowTotal = Object.values(entry?.days || {}).reduce((t: number, v: any) => t + (parseFloat(v) || 0), 0)
                             const descriptionRequired = isTimeAndMaterials(p.payment_type)
@@ -1431,9 +1471,16 @@ export default function ContractorPortal() {
                             )
                             return (
                               <Fragment key={p.project_id}>
+                                {projectHeading && (
+                                  <tr>
+                                    <th scope="row" colSpan={9} style={{ textAlign: 'left', padding: '5px 34px', borderTop: '1px solid rgba(15,23,42,0.06)', background: '#f1f5f9', color: '#26374d', fontSize: '11.5px', fontWeight: 700 }}>
+                                      {projectHeading}
+                                    </th>
+                                  </tr>
+                                )}
                                 <tr>
-                                  <td style={{ padding: '0 20px', height: '44px', borderTop: '1px solid rgba(15,23,42,0.045)', fontSize: '13px', fontWeight: rowTotal > 0 ? 500 : 400, color: rowTotal > 0 ? '#0f172a' : '#94a3b8' }}>
-                                    {p.project_name}
+                                  <td style={{ padding: isScope ? '0 20px 0 38px' : '0 20px', height: '44px', borderTop: '1px solid rgba(15,23,42,0.045)', fontSize: '13px', fontWeight: rowTotal > 0 ? 500 : 400, color: rowTotal > 0 ? '#0f172a' : isScope ? '#475569' : '#94a3b8' }}>
+                                    {label}
                                   </td>
                                   {weekDays.map(d => {
                                     const t = new Date()
