@@ -2,8 +2,8 @@
 
 import { useState } from 'react'
 import { Download } from 'lucide-react'
-import { dollars } from '@/lib/payroll'
-import type { PayrollArchiveItem, PayrollEmployee, PayrollRun } from '@/lib/payroll'
+import { dollars, paymentMethods } from '@/lib/payroll'
+import type { PaymentMethod, PayrollArchiveItem, PayrollEmployee, PayrollPayment, PayrollRun, RunLine } from '@/lib/payroll'
 import { dateLabel, isHistorical, monthLabel, periodLabel, processedLabel } from '@/lib/payroll-report'
 import styles from './payroll.module.css'
 
@@ -36,8 +36,8 @@ function makeGroups<T extends GroupItem>(items: T[], mode: GroupMode) {
     byMonth ? b.localeCompare(a) : x.title.localeCompare(y.title))
 }
 
-function GroupedHistory<T extends GroupItem>({ items, mode, render, unit, focusId }: {
-  items: T[]; mode: GroupMode; render: (rows: T[]) => React.ReactNode; unit: string; focusId?: string
+function GroupedHistory<T extends GroupItem>({ items, mode, render, unit, focusId, summarize }: {
+  items: T[]; mode: GroupMode; render: (rows: T[]) => React.ReactNode; unit: string; focusId?: string; summarize?: (rows: T[]) => string
 }) {
   const groups = makeGroups(items, mode)
   const secondary = mode === 'Month, then employee' ? 'Employee' : mode === 'Employee, then month' ? 'Month' : null
@@ -45,7 +45,7 @@ function GroupedHistory<T extends GroupItem>({ items, mode, render, unit, focusI
   return <div className={styles.groupList}>
     {groups.map(([key, group], index) => (
       <details key={key} open={(focusVisible ? group.items.some(item => item.id === focusId) : index === 0) || undefined} className={styles.group}>
-        <summary className={styles.groupHeading}><strong>{group.title}</strong><span>{group.items.length} {unit}{group.items.length === 1 ? '' : 's'}</span></summary>
+        <summary className={styles.groupHeading}><strong>{group.title}</strong><span>{group.items.length} {unit}{group.items.length === 1 ? '' : 's'}{summarize && ` · ${summarize(group.items)}`}</span></summary>
         {secondary ? makeGroups(group.items, secondary).map(([id, child]) => (
           <section className={styles.subgroup} key={id}><h3>{child.title}</h3>{render(child.items)}</section>
         )) : render(group.items)}
@@ -74,56 +74,103 @@ function visibleMonths(items: GroupItem[]) {
   return Array.from(new Set(items.flatMap(entry => entry.date ? [monthOf(entry)] : []))).sort().reverse()
 }
 
-type RunRow = GroupItem & { run: PayrollRun; lines: PayrollRun['lines'] }
-export function RunsHistory({ runs, employees, selected, download }: {
-  runs: PayrollRun[]; employees: PayrollEmployee[]; selected: string; download: DownloadRun
+type RunRow = GroupItem & { run: PayrollRun; line: RunLine; receipt?: PayrollPayment }
+type RecordPayment = (values: { runId: string; employeeId: string; paidOn: string; method: string; reference: string }) => Promise<boolean>
+const paymentKey = (runId: string, employeeId: string) => `${runId}/${employeeId}`
+
+function PaymentConfirmation({ run, line, onSave }: { run: PayrollRun; line: RunLine; onSave: RecordPayment }) {
+  const [open, setOpen] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [method, setMethod] = useState<PaymentMethod | ''>(line.payment_method ?? '')
+  const [paidOn, setPaidOn] = useState('')
+  const [reference, setReference] = useState('')
+  if (!open) return <button type="button" aria-label={`Record payment for ${line.employee.name} on ${dateLabel(run.pay_date)}`}
+    onClick={() => setOpen(true)}>Record paid</button>
+  return <form className={styles.paymentForm} onSubmit={async event => {
+    event.preventDefault()
+    setSaving(true)
+    try {
+      const success = await onSave({ runId: run.id, employeeId: line.employee.id, paidOn, method, reference })
+      if (success) setOpen(false)
+    } finally { setSaving(false) }
+  }}>
+    <label>Actual payment date<input type="date" required value={paidOn} onChange={event => setPaidOn(event.target.value)} /></label>
+    <label>Actual payment method<select required value={method} onChange={event => setMethod(event.target.value as PaymentMethod)}>
+      <option value="">Choose payment method</option>{Object.entries(paymentMethods).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+    </select></label>
+    <label>Confirmation reference<input maxLength={120} value={reference} onChange={event => setReference(event.target.value)} placeholder="Optional check or transfer reference" /></label>
+    <div className={styles.actions}><button type="submit" className={styles.primary} disabled={saving}>Save payment</button>
+      <button type="button" disabled={saving} onClick={() => setOpen(false)}>Cancel</button></div>
+  </form>
+}
+
+export function RunsHistory({ runs, recorded, paid, employees, selected, download, recordPayment }: {
+  runs: PayrollRun[]; recorded: PayrollPayment[]; paid: PayrollPayment[];
+  employees: PayrollEmployee[]; selected: string; download: DownloadRun; recordPayment: RecordPayment
 }) {
   const [mode, setMode] = useState<GroupMode>('Month')
+  const [basis, setBasis] = useState<'payroll' | 'paid'>('payroll')
   const [month, setMonth] = useState('')
   const [employee, setEmployee] = useState('')
-  const split = mode !== 'Month'
-  const rows: RunRow[] = []
-  for (const run of runs) {
-    const lines = run.lines.filter(line => !employee || line.employee.employee_code === employee)
-    if (!lines.length) continue
-    if (split) {
-      rows.push(...lines.map(line => ({
-        id: `${run.id}/${line.employee.id}`, date: run.pay_date, personKey: line.employee.id, person: line.employee.name,
-        run, lines: [line],
-      })))
-    } else {
-      rows.push({ id: run.id, date: run.pay_date, personKey: '', person: '', run, lines })
-    }
-  }
-  const filtered = rows.filter(row => !month || monthOf(row) === month)
+  const receipts = new Map(recorded.map(receipt => [paymentKey(receipt.run_id, receipt.employee_id), receipt]))
+  const rows: RunRow[] = basis === 'payroll' ? runs.flatMap(run => run.lines.map(line => ({
+    id: paymentKey(run.id, line.employee.id), date: run.pay_date, personKey: line.employee.id, person: line.employee.name,
+    run, line, receipt: receipts.get(paymentKey(run.id, line.employee.id)),
+  }))) : paid.flatMap(receipt => {
+    const run = receipt.run
+    const line = run?.lines.find(entry => entry.employee.id === receipt.employee_id)
+    return run && line ? [{
+      id: paymentKey(run.id, line.employee.id), date: receipt.paid_on, personKey: line.employee.id,
+      person: line.employee.name, run, line, receipt,
+    }] : []
+  })
+  const filtered = rows.filter(row => (!month || monthOf(row) === month) && (!employee || row.line.employee.employee_code === employee))
+  const confirmed = filtered.filter(row => row.receipt)
+  const netTotal = (items: RunRow[]) => dollars(items.reduce((sum, row) => sum + row.line.current.net, 0))
   return <>
     <HistoryFilters mode={mode} setMode={setMode} month={month} setMonth={setMonth}
-      months={visibleMonths(runs.map(run => ({ id: run.id, date: run.pay_date, person: '', personKey: '' })))}
-      employee={employee} setEmployee={setEmployee} employees={employees} />
-    {!filtered.length ? <p className={styles.empty}>No payroll runs match these filters.</p> : <GroupedHistory key={mode} items={filtered} mode={mode}
-      unit={split ? 'pay statement' : 'run'} focusId={filtered.find(row => row.run.id === selected)?.id}
-      render={items => <div className={styles.scroll}><table className={styles.historyTable}>
-        <thead><tr><th>Pay date</th><th>Pay period</th><th>{split ? 'Employee' : 'Employees'}</th>
-          <th>Processed / imported</th><th className={styles.numeric}>Net pay</th><th>Documents</th></tr></thead>
-        <tbody>{items.map(({ id, run, lines }) => {
-          const imported = isHistorical(run)
-          const net = lines.reduce((sum, line) => sum + line.current.net, 0)
-          return <tr key={id}>
-            <th scope="row">{dateLabel(run.pay_date)}</th>
-            <td>{periodLabel(run.period_start, run.period_end)}</td>
-            <td>{lines.length === 1 ? lines[0].employee.name : <span title={lines.map(line => line.employee.name).join(', ')}>{lines.length} employees</span>}</td>
-            <td><span className={styles.badge}>{imported ? 'Imported' : 'Finalized'}</span>
-              {run.finalized_at && <small>{processedLabel(run.finalized_at)} AST</small>}</td>
-            <td className={styles.numeric}>{dollars(net)}</td>
-            <td><details className={styles.rowDetails} open={run.id === selected || undefined}>
-              <summary>View files</summary><div className={styles.fileActions}>
-                <button type="button" onClick={() => download(run, 'register', 'payroll-register')}><Download size={14} /> Register</button>
-                {lines.map(line => <button type="button" key={line.employee.id} onClick={() => download(run, line.employee.id, line.employee.employee_code)}>
-                  <Download size={14} />{lines.length === 1 ? 'Paystub' : line.employee.name}</button>)}
-              </div></details></td>
-          </tr>
-        })}</tbody>
-      </table></div>} />}
+      months={visibleMonths(rows)} employee={employee} setEmployee={setEmployee} employees={employees}
+      extra={<label>Date basis<select value={basis} onChange={event => {
+        setBasis(event.target.value as typeof basis); setMonth('')
+      }}><option value="payroll">Payroll pay date</option><option value="paid">Actual payment date</option></select></label>} />
+    {!!filtered.length && <div className={styles.paymentTotals}>
+      <div><span>{basis === 'paid' ? 'Recorded paid' : 'Net pay listed'}</span><strong>{netTotal(filtered)}</strong></div>
+      {basis === 'payroll' && <div><span>Confirmed paid</span><strong>{netTotal(confirmed)}</strong></div>}
+      <div><span>Employee payments</span><strong>{filtered.length}</strong></div>
+    </div>}
+    {!filtered.length ? <p className={styles.empty}>{basis === 'paid' ? 'No confirmed payments match these dates.' : 'No payroll payments match these filters.'}</p> :
+      <GroupedHistory key={`${mode}/${basis}/${month}`} items={filtered} mode={mode}
+        unit="payment" summarize={items => `${netTotal(items)} ${basis === 'paid' ? 'paid' : 'net pay'}`}
+        focusId={filtered.find(row => row.run.id === selected)?.id}
+        render={items => <div className={styles.scroll}><table className={styles.historyTable}>
+          <thead><tr><th>Employee</th><th>Pay date / period</th><th className={styles.numeric}>Gross pay</th><th className={styles.numeric}>Net pay</th>
+            <th>Payment confirmation</th><th>Run / documents</th></tr></thead>
+          <tbody>{items.map(({ id, run, line, receipt }) => {
+            const imported = isHistorical(run)
+            return <tr key={id}>
+              <th scope="row">{line.employee.name}<small>{line.employee.employee_code}</small></th>
+              <td><strong>{dateLabel(run.pay_date)}</strong><small>{periodLabel(run.period_start, run.period_end)}</small></td>
+              <td className={styles.numeric}>{dollars(line.current.gross)}</td>
+              <td className={styles.numeric}><strong>{dollars(line.current.net)}</strong></td>
+              <td>{receipt ? <>
+                <span className={styles.paidBadge}>Paid {dateLabel(receipt.paid_on)}</span>
+                <small>{paymentMethods[receipt.method]}{receipt.reference ? ` · ${receipt.reference}` : ''}</small>
+              </> : <>
+                <span className={styles.badge}>{imported ? 'Payment unconfirmed' : 'Awaiting confirmation'}</span>
+                {line.payment_method && <small>Planned {paymentMethods[line.payment_method].toLowerCase()}</small>}
+                <PaymentConfirmation run={run} line={line} onSave={recordPayment} />
+              </>}</td>
+              <td><span className={styles.badge}>{imported ? 'Imported' : 'Finalized'}</span>
+                {run.finalized_at && <small>{processedLabel(run.finalized_at)} AST</small>}
+                <details className={styles.rowDetails} open={run.id === selected || undefined}>
+                  <summary>View files</summary><div className={styles.fileActions}>
+                    <button type="button" onClick={() => download(run, line.employee.id, line.employee.employee_code)}><Download size={14} /> Paystub</button>
+                    <button type="button" onClick={() => download(run, 'register', 'payroll-register')}><Download size={14} /> Run register</button>
+                  </div></details>
+              </td>
+            </tr>
+          })}</tbody>
+        </table></div>} />}
   </>
 }
 

@@ -7,6 +7,43 @@ export type PayrollEmployee = {
   frequency: typeof payrollFrequencies[number]
   sinot_plan: 'shared' | 'employer'
   active: boolean
+  setup?: PayrollSetup
+}
+export const payTypes = ['Hourly', 'Salary Non-Exempt', 'Salary Exempt'] as const
+export const paymentMethods = { 'direct-deposit': 'Direct deposit', check: 'Check', other: 'Other' } as const
+export type PaymentMethod = keyof typeof paymentMethods
+export type PayrollSetup = {
+  start_date?: string
+  address?: string
+  city_state_zip?: string
+  pay_type?: typeof payTypes[number]
+  annual_salary?: number
+  hourly_rate?: number
+  paychecks_per_year?: number
+  payment_method?: PaymentMethod
+  bank_last4?: string
+  filing_status?: string
+  withholding_allowances?: number
+}
+export type PayrollPayment = {
+  run_id: string
+  employee_id: string
+  paid_on: string
+  method: PaymentMethod
+  reference: string | null
+  recorded_at: string
+  run?: PayrollRun
+}
+export const defaultPaychecks = { Weekly: 52, Biweekly: 26, Semimonthly: 24, Monthly: 12 } as const
+export function regularSalary(employee: PayrollEmployee) {
+  const setup = employee.setup
+  return setup?.annual_salary && setup.pay_type && setup.pay_type !== 'Hourly'
+    ? Math.round(setup.annual_salary / (setup.paychecks_per_year || defaultPaychecks[employee.frequency])) : null
+}
+export function regularHourly(employee: PayrollEmployee, hundredthsOfHour: number) {
+  const setup = employee.setup
+  return setup?.pay_type === 'Hourly' && setup.hourly_rate
+    ? Math.round(setup.hourly_rate * hundredthsOfHour / 100) : null
 }
 export type Money = {
   gross: number
@@ -29,6 +66,8 @@ export type RunLine = {
   regular: number
   overtime: number
   otherEarnings: number
+  payment_method?: PaymentMethod
+  regular_hours?: number
   current: Money
   ytd: Money
 }

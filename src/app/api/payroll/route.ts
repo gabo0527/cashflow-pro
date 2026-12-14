@@ -1,15 +1,16 @@
 import { createHash } from 'node:crypto'
 import { NextResponse } from 'next/server'
 import { adminContext } from '@/lib/admin-context'
-import { addMoney, emptyMoney, openingFields, payrollFrequencies, prPayroll, socialCaps } from '@/lib/payroll'
-import type { Money, PayrollEmployee, PayrollRun, RunLine } from '@/lib/payroll'
+import { addMoney, emptyMoney, openingFields, paymentMethods, payrollFrequencies, payTypes, prPayroll, regularHourly, socialCaps } from '@/lib/payroll'
+import type { Money, PaymentMethod, PayrollEmployee, PayrollPayment, PayrollRun, PayrollSetup, RunLine } from '@/lib/payroll'
 import { payrollDocuments } from '@/lib/payroll-pdf'
 import { buildPayrollReport, payrollCsv, reportFields, reportLayouts } from '@/lib/payroll-report'
 import { payrollReportPdf } from '@/lib/payroll-report-pdf'
 
 export const dynamic = 'force-dynamic'
 
-const employeeColumns = 'id,name,employee_code,jurisdiction,frequency,sinot_plan,active'
+const employeeColumns = 'id,name,employee_code,jurisdiction,frequency,sinot_plan,active,setup'
+const paymentColumns = 'run_id,employee_id,paid_on,method,reference,recorded_at'
 const runColumns = 'id,kind,pay_date,period_start,period_end,lines,source_reference,finalized_at'
 const archiveColumns = 'id,pay_date,period_start,period_end,employee_code,kind,filename,note,media_type'
 const json = (data: unknown, status = 200) => NextResponse.json(data, {
@@ -24,6 +25,42 @@ const date = (value: unknown): value is string => typeof value === 'string' &&
   new Date(value).toISOString().slice(0, 10) === value
 
 class InputError extends Error {}
+const validMethod = (value: unknown): value is PaymentMethod =>
+  typeof value === 'string' && Object.prototype.hasOwnProperty.call(paymentMethods, value)
+function payrollSetup(input: Record<string, unknown>): PayrollSetup {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new InputError('Enter valid employee setup details.')
+  const { start_date, address, city_state_zip, pay_type, annual_salary, hourly_rate,
+    paychecks_per_year, payment_method, bank_last4, filing_status, withholding_allowances } = input
+  if (!date(start_date) || !payTypes.some(type => type === pay_type) || !validMethod(payment_method)) {
+    throw new InputError('Choose the start date, pay type, and payment method.')
+  }
+  const setup: PayrollSetup = {
+    start_date, pay_type: pay_type as PayrollSetup['pay_type'], payment_method,
+    address: shortText(address, 160), city_state_zip: shortText(city_state_zip, 120),
+    filing_status: shortText(filing_status, 80),
+  }
+  if (pay_type === 'Hourly') {
+    setup.hourly_rate = cents(hourly_rate, 'hourly rate')
+    if (!setup.hourly_rate) throw new InputError('The hourly rate must be greater than zero.')
+  } else {
+    setup.annual_salary = cents(annual_salary, 'annual salary')
+    const checks = typeof paychecks_per_year === 'string' && /^\d{1,2}$/.test(paychecks_per_year)
+      ? Number(paychecks_per_year) : 0
+    if (!setup.annual_salary || checks < 1 || checks > 53) throw new InputError('Enter an annual salary and 1–53 scheduled checks per year.')
+    setup.paychecks_per_year = checks
+  }
+  if (payment_method === 'direct-deposit' && bank_last4) {
+    if (typeof bank_last4 !== 'string' || !/^\d{4}$/.test(bank_last4)) throw new InputError('Enter only the last four bank-account digits.')
+    setup.bank_last4 = bank_last4
+  }
+  if (withholding_allowances !== undefined && withholding_allowances !== '') {
+    if (typeof withholding_allowances !== 'string' || !/^\d{1,3}$/.test(withholding_allowances)) {
+      throw new InputError('Enter a whole number of withholding allowances.')
+    }
+    setup.withholding_allowances = Number(withholding_allowances)
+  }
+  return setup
+}
 function cents(value: unknown, label: string) {
   if (typeof value !== 'string' || !/^\d{1,7}(\.\d{1,2})?$/.test(value)) {
     throw new InputError(`Enter a valid amount for ${label}, including 0 where applicable.`)
@@ -50,6 +87,22 @@ async function history(context: Context, year: string) {
     const page = result.data as PayrollRun[]
     runs.push(...page)
     if (page.length < pageSize) return runs
+  }
+}
+
+async function paymentHistory(context: Context, year: string, byPaidDate: boolean) {
+  const items: PayrollPayment[] = []
+  const join = byPaidDate ? runColumns : 'pay_date'
+  const key = byPaidDate ? 'paid_on' : 'run.pay_date'
+  for (let start = 0; ; start += 100) {
+    const result = await context.db.from('payroll_payment_receipts')
+      .select(`${paymentColumns},run:payroll_runs!payroll_payment_receipts_run_fk!inner(${join})`)
+      .eq('company_id', context.companyId).gte(key, `${year}-01-01`).lte(key, `${year}-12-31`)
+      .order('paid_on', { ascending: false }).order('run_id').order('employee_id').range(start, start + 99)
+    if (result.error) throw result.error
+    const page = result.data as unknown as PayrollPayment[]
+    items.push(...page.map(item => byPaidDate ? item : { ...item, run: undefined }))
+    if (page.length < 100) return items
   }
 }
 
@@ -94,16 +147,18 @@ export async function GET(request: Request) {
     }
     const year = params.get('year') || ''
     if (!/^20\d{2}$/.test(year)) return json({ error: 'Select a tax year.' }, 400)
-    const [employees, runs, archiveList] = await Promise.all([
+    const [employees, runs, archiveList, recorded, paid] = await Promise.all([
       context.db.from('payroll_employees').select(employeeColumns).eq('company_id', context.companyId).order('name'),
       history(context, year),
       context.db.from('payroll_history_archive').select(archiveColumns)
         .eq('company_id', context.companyId).eq('published', true).eq('tax_year', Number(year))
         .order('pay_date', { ascending: false, nullsFirst: true }).order('kind').order('filename'),
+      paymentHistory(context, year, false),
+      paymentHistory(context, year, true),
     ])
     if (archiveList.error) throw archiveList.error
     if (employees.error) throw employees.error
-    return json({ employees: employees.data, runs, archive: archiveList.data })
+    return json({ employees: employees.data, runs, archive: archiveList.data, recorded, paid })
   } catch {
     return json({ error: 'Payroll records could not be loaded.' }, 503)
   }
@@ -156,7 +211,9 @@ export async function POST(request: Request) {
           !['shared', 'employer'].includes(body.sinot_plan) || body.jurisdiction !== 'PR') {
         throw new InputError('Enter the employee name, ID, pay frequency, and confirmed Puerto Rico SINOT setup.')
       }
-      const values = { name, employee_code, jurisdiction: 'PR', frequency: body.frequency, sinot_plan: body.sinot_plan, active: body.active !== false }
+      const setup = body.setup === undefined ? undefined : payrollSetup(body.setup)
+      const values = { name, employee_code, jurisdiction: 'PR', frequency: body.frequency,
+        sinot_plan: body.sinot_plan, active: body.active !== false, ...(setup && { setup }) }
       const query = context.db.from('payroll_employees')
       const operation = body.id
         ? (asId(body.id) ? query.update(values).eq('company_id', context.companyId).eq('id', body.id) : null)
@@ -167,6 +224,34 @@ export async function POST(request: Request) {
       if (result.error) throw result.error
       if (!result.data) return json({ error: 'Employee not found.' }, 404)
       return json({ employee: result.data })
+    }
+
+    if (body.action === 'record-payment') {
+      const { runId, employeeId, paidOn, method } = body
+      const today = new Intl.DateTimeFormat('sv-SE', { year: 'numeric', month: '2-digit', day: '2-digit', timeZone: 'America/Puerto_Rico' }).format(new Date())
+      if (!asId(runId) || !asId(employeeId) || !date(paidOn) || paidOn < '2000-01-01' ||
+          paidOn > today || !validMethod(method)) throw new InputError('Enter the actual payment date and method.')
+      const reference = shortText(body.reference, 120)
+      if (body.reference && !reference) throw new InputError('Enter a confirmation reference of up to 120 characters.')
+      const lookup = await context.db.from('payroll_runs').select('kind,lines').eq('company_id', context.companyId).eq('id', runId).maybeSingle()
+      if (lookup.error) throw lookup.error
+      if (lookup.data?.kind !== 'payroll' || !(lookup.data.lines as RunLine[]).some(line => line.employee.id === employeeId)) {
+        return json({ error: 'Payroll payment not found.' }, 404)
+      }
+      const payment = { run_id: runId, employee_id: employeeId, paid_on: paidOn, method, reference: reference || null }
+      const result = await context.db.from('payroll_payment_receipts').insert({
+        ...payment, company_id: context.companyId, recorded_by: context.user.id,
+      }).select(paymentColumns).single()
+      if (result.error?.code === '23505') {
+        const existing = await context.db.from('payroll_payment_receipts').select(paymentColumns)
+          .eq('company_id', context.companyId).eq('run_id', runId).eq('employee_id', employeeId).single()
+        if (existing.error) throw existing.error
+        const prior = existing.data as PayrollPayment
+        return prior.paid_on === paidOn && prior.method === method && prior.reference === payment.reference
+          ? json({ payment: prior }) : json({ error: 'A different payment confirmation is already on file.' }, 409)
+      }
+      if (result.error) throw result.error
+      return json({ payment: result.data }, 201)
     }
 
     if (body.action === 'opening') {
@@ -199,7 +284,7 @@ export async function POST(request: Request) {
       if (runs.some(run => run.lines.some(line => line.employee.id === employeeId))) {
         throw new InputError('Record the opening balance before this employee’s first Vantage run in the tax year.')
       }
-      const profile = employee.data as PayrollEmployee
+      const { setup: _setup, ...profile } = employee.data as PayrollEmployee
       const result = await context.db.from('payroll_runs').insert({
         id, kind: 'opening', company_id: context.companyId, previous_run_id: head.data?.id ?? null,
         pay_date: through, period_start: `${year}-01-01`, period_end: through,
@@ -260,9 +345,15 @@ export async function POST(request: Request) {
       }
     }
     const lines: RunLine[] = body.entries.map((entry: Record<string, unknown>) => {
-      const employee = roster.get(String(entry.employeeId))
-      if (!employee) throw new InputError('Select an active Puerto Rico employee.')
+      const profile = roster.get(String(entry.employeeId))
+      if (!profile) throw new InputError('Select an active Puerto Rico employee.')
+      const { setup, ...employee } = profile
+      if (setup?.start_date && period_end < setup.start_date) throw new InputError(`${employee.name} starts after this pay period.`)
       const regular = cents(entry.regular, 'regular earnings')
+      const regular_hours = entry.regularHours ? cents(entry.regularHours, 'regular hours') : undefined
+      if (regular_hours !== undefined && (regular_hours > 74400 || regularHourly(profile, regular_hours) !== regular)) {
+        throw new InputError(`${employee.name}: recalculate regular earnings using the saved rate and approved hours.`)
+      }
       const overtime = cents(entry.overtime, 'overtime earnings')
       const otherEarnings = cents(entry.otherEarnings, 'other earnings')
       const pr = cents(entry.pr, 'CPA-approved Puerto Rico income tax')
@@ -272,7 +363,7 @@ export async function POST(request: Request) {
       const prior = balances.get(employee.id) || emptyMoney
       try {
         const current = prPayroll(year, prior, gross, pr, other, employee.sinot_plan)
-        return { employee, regular, overtime, otherEarnings, current, ytd: addMoney(prior, current) }
+        return { employee, regular, overtime, otherEarnings, current, ytd: addMoney(prior, current), payment_method: setup?.payment_method, regular_hours }
       } catch (error) {
         throw new InputError(`${employee.name}: ${(error as Error).message}`)
       }
