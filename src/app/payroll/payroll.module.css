@@ -1,0 +1,45 @@
+.payroll { max-width: 1440px; margin: 0 auto; color: #24333b; }
+.heading, .toolbar, .sectionHeading { display: flex; align-items: center; justify-content: space-between; gap: 18px; flex-wrap: wrap; }
+.heading { margin-bottom: 22px; }
+.heading h1 { font-size: clamp(28px, 4vw, 40px); letter-spacing: -.035em; margin: 0; font-weight: 700; }
+.payroll h2 { margin: 0 0 8px; font-weight: 700; font-size: 20px; }
+.payroll h3 { margin: 0 0 14px; font-weight: 700; font-size: 17px; }
+.payroll p { margin: 4px 0 8px; color: #4c606a; }
+.toolbar { margin-bottom: 16px; }
+.toolbar nav, .actions, .documents { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.payroll button { display: inline-flex; align-items: center; gap: 7px; min-height: 36px; border: 1px solid #d3dee2; border-radius: 8px; padding: 6px 12px; color: #24333b; background: #fff; font-size: 13px; font-weight: 650; }
+.payroll button:hover { background: #eaf0f2; }
+.payroll button:disabled { opacity: .55; }
+.heading button, .toolbar button[aria-pressed=true], .actions button[type=submit], .review > button { background: #24333b; color: #fff; border-color: #24333b; }
+.heading button:hover, .toolbar button[aria-pressed=true]:hover, .actions button[type=submit]:hover, .review > button:hover { background: #334954; }
+.panel { padding: clamp(14px, 3vw, 25px); margin-bottom: 16px; background: #fff; border: 1px solid #d7e2e6; border-radius: 13px; }
+.payroll label { display: grid; gap: 5px; font-size: 13px; font-weight: 600; }
+.payroll .year { display: flex; align-items: center; gap: 8px; }
+.payroll input:not([type=checkbox]), .payroll select { min-height: 38px; border: 1px solid #c7d5da; border-radius: 6px; background: #fff; padding: 5px 8px; color: #24333b; width: 100%; }
+.payroll :is(button, input, select, summary):focus-visible { outline: 2px solid #427991; outline-offset: 2px; }
+.form { margin: 15px 0; display: grid; gap: 16px; }
+.fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 155px), 1fr)); gap: 12px; }
+.payroll fieldset { border: 1px solid #d7e2e6; border-radius: 8px; padding: 12px; min-width: 0; }
+.payroll legend { font-weight: 700; padding: 0 5px; }
+.payroll .check { display: flex; align-items: center; gap: 8px; }
+.employee { margin-top: 8px; padding: 8px; background: #f4f7f8; border-radius: 6px; }
+.employee .fields { margin-top: 10px; }
+.employee span { color: #536973; font-weight: 400; }
+.scroll { overflow-x: auto; }
+.payroll table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+.payroll :is(th, td) { padding: 10px; border-bottom: 1px solid #e1e9ec; text-align: right; white-space: nowrap; }
+.payroll th:first-child { text-align: left; }
+.payroll thead, .payroll tfoot { background: #eef3f4; font-weight: 700; }
+.payroll small { display: block; color: #4c606a; font-weight: 400; }
+.payroll details { border-top: 1px solid #d7e2e6; }
+.payroll summary { display: flex; flex-wrap: wrap; align-items: center; gap: 9px 25px; padding: 11px 0; cursor: pointer; }
+.payroll summary strong::before { content: '▸'; margin-right: 8px; }
+.payroll details[open] summary strong::before { content: '▾'; }
+.documents { padding: 0 0 15px 16px; }
+.review { border-top: 1px solid #d7e2e6; padding-top: 15px; }
+.review > p { margin: 12px 0; }
+.withheld { display: inline-grid; gap: 5px; background: #edf3f4; padding: 12px 16px; border-radius: 8px; margin: 8px 0 15px; }
+.withheld strong { font-size: 25px; }
+.payroll .error, .payroll .notice { padding: 10px 14px; border-radius: 8px; margin-bottom: 14px; }
+.payroll .error { color: #8c2626; background: #fff0f0; }
+.payroll .notice { color: #215946; background: #e8f6ef; }

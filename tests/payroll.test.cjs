@@ -1,0 +1,74 @@
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const path = require('node:path')
+const test = require('node:test')
+const ts = require('typescript')
+const { PDFDocument } = require('pdf-lib')
+
+function load(file, dependencies = {}) {
+  const source = fs.readFileSync(path.join(__dirname, '..', file), 'utf8')
+  const compiled = ts.transpile(source, { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, esModuleInterop: true })
+  const module = { exports: {} }
+  new Function('module', 'exports', 'require', compiled)(module, module.exports, id =>
+    Object.hasOwn(dependencies, id) ? dependencies[id] : require(id))
+  return module.exports
+}
+const { addMoney, emptyMoney, prPayroll } = load('src/lib/payroll.ts')
+const engine = load('src/lib/payroll.ts')
+const { payrollDocuments } = load('src/lib/payroll-pdf.ts', { './payroll': engine })
+
+test('SINOT annual cap is identical on weekly, biweekly, semimonthly and monthly schedules', () => {
+  for (const count of [52, 26, 24, 12]) {
+    for (const plan of ['shared', 'employer']) {
+      let balance = emptyMoney
+      for (let i = 0; i < count; i++) {
+        balance = addMoney(balance, prPayroll('2027', balance, Math.round(45_000_00 / count), 0, 0, plan))
+      }
+      assert.equal(balance.sinot, plan === 'shared' ? 2700 : 0)
+      assert.equal(balance.employerSinot, plan === 'shared' ? 2700 : 5400)
+    }
+  }
+})
+
+test('cap-crossing check with an opening balance and the first paycheck next year', () => {
+  const prior = { ...emptyMoney, gross: 890_000, sinotWages: 890_000 }
+  const crossing = prPayroll('2026', prior, 50_000, 0, 0, 'shared')
+  assert.equal(crossing.sinot, 30)
+  assert.equal(prPayroll('2026', addMoney(prior, crossing), 50_000, 0, 0, 'shared').sinot, 0)
+  assert.equal(prPayroll('2027', emptyMoney, 50_000, 0, 0, 'shared').sinot, 150)
+  assert.equal(prPayroll('2027', emptyMoney, 1_000_000, 0, 0, 'shared').sinot, 2700)
+})
+
+test('2027 Social Security wage cap and Additional Medicare use their own wage bases', () => {
+  let prior = { ...emptyMoney, socialWages: 19_200_000, medicareWages: 19_990_000 }
+  const check = prPayroll('2027', prior, 50_000, 1000, 500, 'employer')
+  assert.equal(check.social, 1860)
+  assert.equal(check.medicare, 725)
+  assert.equal(check.additionalMedicare, 360)
+  assert.equal(check.net, 45555)
+  assert.equal(prPayroll('2026', prior, 50_000, 1000, 500, 'employer').social, 0)
+  assert.throws(() => prPayroll('2028', prior, 50_000, 0, 0, 'shared'), /2026 and 2027/)
+  assert.throws(() => prPayroll('2027', emptyMoney, 100, 100, 100, 'shared'), /exceed/)
+})
+
+test('one saved letter-size paystub per employee plus a multipage branded register', async () => {
+  const current = prPayroll('2027', emptyMoney, 100_000, 5_000, 0, 'shared')
+  const lines = Array.from({ length: 30 }, (_, index) => ({
+    employee: { id: `employee-${index}`, name: `María Muñoz ${index}`, employee_code: `E-${index}`, frequency: 'Biweekly' },
+    regular: 100_000, overtime: 0, otherEarnings: 0, current, ytd: current,
+  }))
+  const docs = await payrollDocuments({
+    id: 'sample', pay_date: '2027-01-15', period_start: '2027-01-01', period_end: '2027-01-12', lines,
+  }, 'Mano CG LLC')
+  assert.equal(Object.keys(docs).length, 31)
+  const register = await PDFDocument.load(docs.register)
+  const statement = await PDFDocument.load(docs['employee-0'])
+  assert.equal(register.getPageCount(), 2)
+  assert.equal(statement.getPageCount(), 1)
+  assert.deepEqual(statement.getPage(0).getSize(), { width: 612, height: 792 })
+  assert.ok(JSON.stringify(statement.getPage(0).node.Resources().toString()).includes('XObject'))
+  if (process.env.PAYROLL_SAMPLE_DIR) {
+    fs.writeFileSync(path.join(process.env.PAYROLL_SAMPLE_DIR, 'stub.pdf'), Buffer.from(docs['employee-0'], 'base64'))
+    fs.writeFileSync(path.join(process.env.PAYROLL_SAMPLE_DIR, 'register.pdf'), Buffer.from(docs.register, 'base64'))
+  }
+})
