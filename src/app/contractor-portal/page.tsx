@@ -51,6 +51,9 @@ const blackbirdScopeNames = new Map<string, { project: string; scope: string }>(
     scopes.map(scope => [`${project} - ${scope}`, { project, scope }] as const)
   )
 )
+// The existing SSD assignment uses the historical spelling and includes the country code.
+blackbirdScopeNames.set('Nebious Nuevo Leon MX - SSD', { project: 'Nebius Nuevo Leon', scope: 'SSD' })
+blackbirdScopeNames.set('Nebius Nuevo Leon MX - SSD', { project: 'Nebius Nuevo Leon', scope: 'SSD' })
 
 function getTimesheetRows(clientName: string, assignments: Assignment[]): TimesheetRow[] {
   if (clientName.trim().toLowerCase() !== 'blackbird') {
