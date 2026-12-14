@@ -6,11 +6,11 @@ import { dollars, paymentMethods } from '@/lib/payroll'
 import type { PaymentMethod, PayrollArchiveItem, PayrollEmployee, PayrollPayment, PayrollRun, RunLine } from '@/lib/payroll'
 import { dateLabel, isHistorical, monthLabel, periodLabel, processedLabel } from '@/lib/payroll-report'
 import styles from './payroll.module.css'
+import { payrollCollator, sortMultiplier, usePayrollSort } from './sort-controls'
+import type { SortChoice, SortDirection } from './sort-controls'
 
 type GroupMode = 'Month' | 'Employee' | 'Month, then employee' | 'Employee, then month' | 'No grouping'
 const groupModes: GroupMode[] = ['Month', 'Employee', 'Month, then employee', 'Employee, then month', 'No grouping']
-type SortDirection = 'asc' | 'desc'
-type SortChoice = { value: string; label: string; format: 'date' | 'text' | 'number' }
 const dateSort: SortChoice = { value: 'date', label: 'Date', format: 'date' }
 const employeeSort: SortChoice = { value: 'employee', label: 'Employee name', format: 'text' }
 const employeeIdSort: SortChoice = { value: 'employeeId', label: 'Employee ID', format: 'number' }
@@ -22,25 +22,6 @@ const archiveSortChoices: SortChoice[] = [
   dateSort, employeeSort, employeeIdSort, { value: 'title', label: 'Document type', format: 'text' },
   { value: 'filename', label: 'Filename', format: 'text' },
 ]
-const alphabetic = new Intl.Collator('en-US', { numeric: true, sensitivity: 'base' })
-const descending = (direction: SortDirection) => direction === 'desc' ? -1 : 1
-
-function useHistorySort(choices: SortChoice[]) {
-  const [sort, setSort] = useState({ value: 'date', direction: 'desc' as SortDirection })
-  const choice = choices.find(option => option.value === sort.value) ?? dateSort
-  const orderLabels = choice.format === 'date' ? ['Oldest first', 'Newest first'] :
-    choice.format === 'number' ? ['Low to high', 'High to low'] : ['A to Z', 'Z to A']
-  const controls = <>
-    <label>Sort by<select value={sort.value} onChange={event => {
-      const value = event.target.value
-      setSort({ value, direction: value === 'date' ? 'desc' : 'asc' })
-    }}>{choices.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label>
-    <label>Sort order<select value={sort.direction} onChange={event => setSort({ ...sort, direction: event.target.value as SortDirection })}>
-      <option value="asc">{orderLabels[0]}</option><option value="desc">{orderLabels[1]}</option>
-    </select></label>
-  </>
-  return { ...sort, controls }
-}
 type GroupItem = { id: string; date: string | null; person: string; personKey: string; employeeCode?: string }
 const monthOf = (item: GroupItem) => item.date?.slice(0, 7) ?? 'Undated'
 const personOf = (item: GroupItem) => item.personKey
@@ -65,12 +46,12 @@ function makeGroups<T extends GroupItem>(items: T[], mode: GroupMode, sort?: { v
     else groups.set(key, { title, items: [item] })
   }
   const order = byMonth
-    ? sort?.value === 'date' ? descending(sort.direction) : -1
-    : sort?.value === 'employee' || sort?.value === 'employeeId' ? descending(sort.direction) : 1
+    ? sort?.value === 'date' ? sortMultiplier(sort.direction) : -1
+    : sort?.value === 'employee' || sort?.value === 'employeeId' ? sortMultiplier(sort.direction) : 1
   return Array.from(groups.entries()).sort(([a, x], [b, y]) => {
     const comparison = byMonth || sort?.value === 'employeeId'
-      ? alphabetic.compare(byMonth ? a : x.items[0].employeeCode || a, byMonth ? b : y.items[0].employeeCode || b)
-      : alphabetic.compare(x.title, y.title)
+      ? payrollCollator.compare(byMonth ? a : x.items[0].employeeCode || a, byMonth ? b : y.items[0].employeeCode || b)
+      : payrollCollator.compare(x.title, y.title)
     return comparison * order
   })
 }
@@ -153,7 +134,7 @@ export function RunsHistory({ runs, recorded, paid, employees, selected, downloa
   const [basis, setBasis] = useState<'payroll' | 'paid'>('payroll')
   const [month, setMonth] = useState('')
   const [employee, setEmployee] = useState('')
-  const sort = useHistorySort(runSortChoices)
+  const sort = usePayrollSort(runSortChoices, 'date', 'desc')
   const receipts = new Map(recorded.map(receipt => [paymentKey(receipt.run_id, receipt.employee_id), receipt]))
   const rows: RunRow[] = basis === 'payroll' ? runs.flatMap(run => run.lines.map(line => ({
     id: paymentKey(run.id, line.employee.id), date: run.pay_date, personKey: line.employee.id, person: line.employee.name, employeeCode: line.employee.employee_code,
@@ -170,11 +151,11 @@ export function RunsHistory({ runs, recorded, paid, employees, selected, downloa
   filtered.sort((a, b) => {
     const order = sort.value === 'net' ? a.line.current.net - b.line.current.net :
       sort.value === 'gross' ? a.line.current.gross - b.line.current.gross :
-        sort.value === 'employeeId' ? alphabetic.compare(a.line.employee.employee_code, b.line.employee.employee_code) :
-          sort.value === 'employee' ? alphabetic.compare(a.person, b.person) :
+        sort.value === 'employeeId' ? payrollCollator.compare(a.line.employee.employee_code, b.line.employee.employee_code) :
+          sort.value === 'employee' ? payrollCollator.compare(a.person, b.person) :
             (a.date || '').localeCompare(b.date || '')
-    return order * descending(sort.direction) || (b.date || '').localeCompare(a.date || '') ||
-      alphabetic.compare(a.person, b.person) || a.id.localeCompare(b.id)
+    return order * sortMultiplier(sort.direction) || (b.date || '').localeCompare(a.date || '') ||
+      payrollCollator.compare(a.person, b.person) || a.id.localeCompare(b.id)
   })
   const confirmed = filtered.filter(row => row.receipt)
   const netTotal = (items: RunRow[]) => dollars(items.reduce((sum, row) => sum + row.line.current.net, 0))
@@ -234,7 +215,7 @@ export function PayrollArchive({ archive, runs, employees, downloadArchive, down
   const [employee, setEmployee] = useState('')
   const [kind, setKind] = useState('')
   const [search, setSearch] = useState('')
-  const sort = useHistorySort(archiveSortChoices)
+  const sort = usePayrollSort(archiveSortChoices, 'date', 'desc')
   const directory = new Map(employees.map(item => [item.employee_code, item.name]))
   const historical = archive.map(file => ({
     id: file.id, date: file.pay_date, personKey: file.employee_code || 'company', employeeCode: file.employee_code || undefined,
@@ -256,13 +237,13 @@ export function PayrollArchive({ archive, runs, employees, downloadArchive, down
     }))]
   })
   const files = [...historical, ...generated].sort((a, b) => {
-    const order = sort.value === 'employee' ? alphabetic.compare(a.person, b.person) :
-      sort.value === 'employeeId' ? alphabetic.compare(a.employeeCode || '', b.employeeCode || '') :
-        sort.value === 'title' ? alphabetic.compare(a.title, b.title) :
-          sort.value === 'filename' ? alphabetic.compare(a.filename, b.filename) :
+    const order = sort.value === 'employee' ? payrollCollator.compare(a.person, b.person) :
+      sort.value === 'employeeId' ? payrollCollator.compare(a.employeeCode || '', b.employeeCode || '') :
+        sort.value === 'title' ? payrollCollator.compare(a.title, b.title) :
+          sort.value === 'filename' ? payrollCollator.compare(a.filename, b.filename) :
             (a.date || '').localeCompare(b.date || '')
-    return order * descending(sort.direction) || (b.date || '').localeCompare(a.date || '') ||
-      alphabetic.compare(a.title, b.title) || a.id.localeCompare(b.id)
+    return order * sortMultiplier(sort.direction) || (b.date || '').localeCompare(a.date || '') ||
+      payrollCollator.compare(a.title, b.title) || a.id.localeCompare(b.id)
   })
   const matches = (file: HistoryFile) =>
     (!month || monthOf(file) === month) && (!employee || file.personKey === employee) && (!kind || file.kind === kind) &&

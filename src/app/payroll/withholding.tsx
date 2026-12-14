@@ -7,6 +7,14 @@ import type { PayrollArchiveItem, PayrollRun } from '@/lib/payroll'
 import { buildPayrollReport, dateLabel, defaultReportFields, reportFields, reportLayouts, reportValue } from '@/lib/payroll-report'
 import type { ReportField, ReportLayout, ReportOptions } from '@/lib/payroll-report'
 import styles from './payroll.module.css'
+import { payrollCollator, sortMultiplier, usePayrollSort } from './sort-controls'
+import type { SortChoice } from './sort-controls'
+
+const withholdingSortChoices: SortChoice<ReportField | 'employee'>[] = [
+  { value: 'employee', label: 'Employee name', format: 'text' },
+  ...taxFields.map(([value, label]) => ({ value, label, format: 'number' as const })),
+  { value: 'withheld', label: 'Total withheld', format: 'number' },
+]
 
 function throughDate(year: string) {
   const values = new Intl.DateTimeFormat('en-US', {
@@ -95,6 +103,7 @@ export function WithholdingView({ runs, archive, year, exportReport, openingActi
 }) {
   const [filter, setFilter] = useState('')
   const [exportOpen, setExportOpen] = useState(false)
+  const sort = usePayrollSort(withholdingSortChoices, 'employee', 'asc')
   const through = throughDate(year)
   const summary = buildPayrollReport(runs, {
     from: `${year}-01-01`, through, employees: [], fields: defaultReportFields, layout: 'Company and employees',
@@ -102,6 +111,17 @@ export function WithholdingView({ runs, archive, year, exportReport, openingActi
   const pending = archive.filter(file => file.kind === 'review' && file.pay_date && file.pay_date <= through).length
   const visibleEmployees = summary.balances.filter(({ employee }) =>
     `${employee.name} ${employee.employee_code}`.toLowerCase().includes(filter.trim().toLowerCase()))
+    .sort((a, b) => {
+      const byName = payrollCollator.compare(a.employee.name, b.employee.name)
+      const column = sort.value
+      const comparison = column === 'employee' ? byName : reportValue(a.money, column) - reportValue(b.money, column)
+      return comparison * sortMultiplier(sort.direction) || byName ||
+        payrollCollator.compare(a.employee.employee_code, b.employee.employee_code)
+    })
+  function columnOrder(column: ReportField | 'employee') {
+    if (sort.value !== column) return undefined
+    return sort.direction === 'asc' ? 'ascending' : 'descending'
+  }
   return <>
     <div className={styles.sectionHeading}>
       <div><h2>{year} withholding overview</h2><p>Through {dateLabel(through)} by pay date{summary.latestPayDate && <> · Latest payroll {dateLabel(summary.latestPayDate)}</>}</p></div>
@@ -114,11 +134,16 @@ export function WithholdingView({ runs, archive, year, exportReport, openingActi
       <div className={styles.totalMetric}><span>Total employee withholding</span><strong>{dollars(totalWithheld(summary.total))}</strong></div>
       {taxFields.map(([key, label]) => <div key={key}><span>{label}</span><strong>{dollars(reportValue(summary.total, key))}</strong></div>)}
     </div>
-    <div className={styles.sectionHeading}><h3>Employee withholding</h3>
-      <label>Find an employee<input type="search" value={filter} onChange={event => setFilter(event.target.value)} /></label></div>
+    <h3>Employee withholding</h3>
+    <div className={styles.historyFilters}>
+      <label>Find an employee<input type="search" value={filter} onChange={event => setFilter(event.target.value)} /></label>
+      {sort.controls}
+    </div>
     {visibleEmployees.length === 0 ? <p className={styles.empty}>{summary.balances.length ? 'No employees match your search.' : 'Withholding totals appear after the first finalized run or verified opening balance.'}</p> :
       <div className={styles.scroll}><table className={styles.withholdingTable}>
-        <thead><tr><th>Employee</th>{taxFields.map(([key, label]) => <th key={key}>{label}</th>)}<th>Total withheld</th></tr></thead>
+        <thead><tr><th scope="col" aria-sort={columnOrder('employee')}>Employee</th>
+          {taxFields.map(([key, label]) => <th scope="col" key={key} aria-sort={columnOrder(key)}>{label}</th>)}
+          <th scope="col" aria-sort={columnOrder('withheld')}>Total withheld</th></tr></thead>
         <tbody>{visibleEmployees.map(({ employee, money }) => <tr key={employee.id}>
           <th scope="row">{employee.name}<small>{employee.employee_code}</small></th>
           {taxFields.map(([key]) => <td key={key}>{dollars(money[key])}</td>)}<td><strong>{dollars(totalWithheld(money))}</strong></td>
