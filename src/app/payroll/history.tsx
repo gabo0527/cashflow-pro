@@ -7,9 +7,41 @@ import type { PaymentMethod, PayrollArchiveItem, PayrollEmployee, PayrollPayment
 import { dateLabel, isHistorical, monthLabel, periodLabel, processedLabel } from '@/lib/payroll-report'
 import styles from './payroll.module.css'
 
-type GroupMode = 'Month' | 'Employee' | 'Month, then employee' | 'Employee, then month'
-const groupModes: GroupMode[] = ['Month', 'Employee', 'Month, then employee', 'Employee, then month']
-type GroupItem = { id: string; date: string | null; person: string; personKey: string }
+type GroupMode = 'Month' | 'Employee' | 'Month, then employee' | 'Employee, then month' | 'No grouping'
+const groupModes: GroupMode[] = ['Month', 'Employee', 'Month, then employee', 'Employee, then month', 'No grouping']
+type SortDirection = 'asc' | 'desc'
+type SortChoice = { value: string; label: string; format: 'date' | 'text' | 'number' }
+const dateSort: SortChoice = { value: 'date', label: 'Date', format: 'date' }
+const employeeSort: SortChoice = { value: 'employee', label: 'Employee name', format: 'text' }
+const employeeIdSort: SortChoice = { value: 'employeeId', label: 'Employee ID', format: 'number' }
+const runSortChoices: SortChoice[] = [
+  dateSort, employeeSort, employeeIdSort, { value: 'gross', label: 'Gross pay', format: 'number' },
+  { value: 'net', label: 'Net pay', format: 'number' },
+]
+const archiveSortChoices: SortChoice[] = [
+  dateSort, employeeSort, employeeIdSort, { value: 'title', label: 'Document type', format: 'text' },
+  { value: 'filename', label: 'Filename', format: 'text' },
+]
+const alphabetic = new Intl.Collator('en-US', { numeric: true, sensitivity: 'base' })
+const descending = (direction: SortDirection) => direction === 'desc' ? -1 : 1
+
+function useHistorySort(choices: SortChoice[]) {
+  const [sort, setSort] = useState({ value: 'date', direction: 'desc' as SortDirection })
+  const choice = choices.find(option => option.value === sort.value) ?? dateSort
+  const orderLabels = choice.format === 'date' ? ['Oldest first', 'Newest first'] :
+    choice.format === 'number' ? ['Low to high', 'High to low'] : ['A to Z', 'Z to A']
+  const controls = <>
+    <label>Sort by<select value={sort.value} onChange={event => {
+      const value = event.target.value
+      setSort({ value, direction: value === 'date' ? 'desc' : 'asc' })
+    }}>{choices.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label>
+    <label>Sort order<select value={sort.direction} onChange={event => setSort({ ...sort, direction: event.target.value as SortDirection })}>
+      <option value="asc">{orderLabels[0]}</option><option value="desc">{orderLabels[1]}</option>
+    </select></label>
+  </>
+  return { ...sort, controls }
+}
+type GroupItem = { id: string; date: string | null; person: string; personKey: string; employeeCode?: string }
 const monthOf = (item: GroupItem) => item.date?.slice(0, 7) ?? 'Undated'
 const personOf = (item: GroupItem) => item.personKey
 const archiveLabels = {
@@ -22,7 +54,7 @@ type HistoryFile = GroupItem & {
 }
 type DownloadRun = (run: PayrollRun, document: string, label: string) => void
 
-function makeGroups<T extends GroupItem>(items: T[], mode: GroupMode) {
+function makeGroups<T extends GroupItem>(items: T[], mode: GroupMode, sort?: { value: string; direction: SortDirection }) {
   const byMonth = mode.startsWith('Month')
   const groups = new Map<string, { title: string; items: T[] }>()
   for (const item of items) {
@@ -32,21 +64,30 @@ function makeGroups<T extends GroupItem>(items: T[], mode: GroupMode) {
     if (group) group.items.push(item)
     else groups.set(key, { title, items: [item] })
   }
-  return Array.from(groups.entries()).sort(([a, x], [b, y]) =>
-    byMonth ? b.localeCompare(a) : x.title.localeCompare(y.title))
+  const order = byMonth
+    ? sort?.value === 'date' ? descending(sort.direction) : -1
+    : sort?.value === 'employee' || sort?.value === 'employeeId' ? descending(sort.direction) : 1
+  return Array.from(groups.entries()).sort(([a, x], [b, y]) => {
+    const comparison = byMonth || sort?.value === 'employeeId'
+      ? alphabetic.compare(byMonth ? a : x.items[0].employeeCode || a, byMonth ? b : y.items[0].employeeCode || b)
+      : alphabetic.compare(x.title, y.title)
+    return comparison * order
+  })
 }
 
-function GroupedHistory<T extends GroupItem>({ items, mode, render, unit, focusId, summarize }: {
+function GroupedHistory<T extends GroupItem>({ items, mode, render, unit, focusId, summarize, sort }: {
   items: T[]; mode: GroupMode; render: (rows: T[]) => React.ReactNode; unit: string; focusId?: string; summarize?: (rows: T[]) => string
+  sort?: { value: string; direction: SortDirection }
 }) {
-  const groups = makeGroups(items, mode)
+  if (mode === 'No grouping') return <div className={styles.groupList}>{render(items)}</div>
+  const groups = makeGroups(items, mode, sort)
   const secondary = mode === 'Month, then employee' ? 'Employee' : mode === 'Employee, then month' ? 'Month' : null
   const focusVisible = groups.some(([, group]) => group.items.some(item => item.id === focusId))
   return <div className={styles.groupList}>
     {groups.map(([key, group], index) => (
       <details key={key} open={(focusVisible ? group.items.some(item => item.id === focusId) : index === 0) || undefined} className={styles.group}>
         <summary className={styles.groupHeading}><strong>{group.title}</strong><span>{group.items.length} {unit}{group.items.length === 1 ? '' : 's'}{summarize && ` · ${summarize(group.items)}`}</span></summary>
-        {secondary ? makeGroups(group.items, secondary).map(([id, child]) => (
+        {secondary ? makeGroups(group.items, secondary, sort).map(([id, child]) => (
           <section className={styles.subgroup} key={id}><h3>{child.title}</h3>{render(child.items)}</section>
         )) : render(group.items)}
       </details>
@@ -112,34 +153,44 @@ export function RunsHistory({ runs, recorded, paid, employees, selected, downloa
   const [basis, setBasis] = useState<'payroll' | 'paid'>('payroll')
   const [month, setMonth] = useState('')
   const [employee, setEmployee] = useState('')
+  const sort = useHistorySort(runSortChoices)
   const receipts = new Map(recorded.map(receipt => [paymentKey(receipt.run_id, receipt.employee_id), receipt]))
   const rows: RunRow[] = basis === 'payroll' ? runs.flatMap(run => run.lines.map(line => ({
-    id: paymentKey(run.id, line.employee.id), date: run.pay_date, personKey: line.employee.id, person: line.employee.name,
+    id: paymentKey(run.id, line.employee.id), date: run.pay_date, personKey: line.employee.id, person: line.employee.name, employeeCode: line.employee.employee_code,
     run, line, receipt: receipts.get(paymentKey(run.id, line.employee.id)),
   }))) : paid.flatMap(receipt => {
     const run = receipt.run
     const line = run?.lines.find(entry => entry.employee.id === receipt.employee_id)
     return run && line ? [{
       id: paymentKey(run.id, line.employee.id), date: receipt.paid_on, personKey: line.employee.id,
-      person: line.employee.name, run, line, receipt,
+      person: line.employee.name, employeeCode: line.employee.employee_code, run, line, receipt,
     }] : []
   })
   const filtered = rows.filter(row => (!month || monthOf(row) === month) && (!employee || row.line.employee.employee_code === employee))
+  filtered.sort((a, b) => {
+    const order = sort.value === 'net' ? a.line.current.net - b.line.current.net :
+      sort.value === 'gross' ? a.line.current.gross - b.line.current.gross :
+        sort.value === 'employeeId' ? alphabetic.compare(a.line.employee.employee_code, b.line.employee.employee_code) :
+          sort.value === 'employee' ? alphabetic.compare(a.person, b.person) :
+            (a.date || '').localeCompare(b.date || '')
+    return order * descending(sort.direction) || (b.date || '').localeCompare(a.date || '') ||
+      alphabetic.compare(a.person, b.person) || a.id.localeCompare(b.id)
+  })
   const confirmed = filtered.filter(row => row.receipt)
   const netTotal = (items: RunRow[]) => dollars(items.reduce((sum, row) => sum + row.line.current.net, 0))
   return <>
     <HistoryFilters mode={mode} setMode={setMode} month={month} setMonth={setMonth}
       months={visibleMonths(rows)} employee={employee} setEmployee={setEmployee} employees={employees}
-      extra={<label>Date basis<select value={basis} onChange={event => {
+      extra={<><label>Date basis<select value={basis} onChange={event => {
         setBasis(event.target.value as typeof basis); setMonth('')
-      }}><option value="payroll">Payroll pay date</option><option value="paid">Actual payment date</option></select></label>} />
+      }}><option value="payroll">Payroll pay date</option><option value="paid">Actual payment date</option></select></label>{sort.controls}</>} />
     {!!filtered.length && <div className={styles.paymentTotals}>
       <div><span>{basis === 'paid' ? 'Recorded paid' : 'Net pay listed'}</span><strong>{netTotal(filtered)}</strong></div>
       {basis === 'payroll' && <div><span>Confirmed paid</span><strong>{netTotal(confirmed)}</strong></div>}
       <div><span>Employee payments</span><strong>{filtered.length}</strong></div>
     </div>}
     {!filtered.length ? <p className={styles.empty}>{basis === 'paid' ? 'No confirmed payments match these dates.' : 'No payroll payments match these filters.'}</p> :
-      <GroupedHistory key={`${mode}/${basis}/${month}`} items={filtered} mode={mode}
+      <GroupedHistory key={`${mode}/${basis}/${month}`} items={filtered} mode={mode} sort={sort}
         unit="payment" summarize={items => `${netTotal(items)} ${basis === 'paid' ? 'paid' : 'net pay'}`}
         focusId={filtered.find(row => row.run.id === selected)?.id}
         render={items => <div className={styles.scroll}><table className={styles.historyTable}>
@@ -183,9 +234,10 @@ export function PayrollArchive({ archive, runs, employees, downloadArchive, down
   const [employee, setEmployee] = useState('')
   const [kind, setKind] = useState('')
   const [search, setSearch] = useState('')
+  const sort = useHistorySort(archiveSortChoices)
   const directory = new Map(employees.map(item => [item.employee_code, item.name]))
   const historical = archive.map(file => ({
-    id: file.id, date: file.pay_date, personKey: file.employee_code || 'company',
+    id: file.id, date: file.pay_date, personKey: file.employee_code || 'company', employeeCode: file.employee_code || undefined,
     person: file.employee_code ? directory.get(file.employee_code) || file.employee_code : 'Company files',
     kind: file.kind, title: archiveLabels[file.kind], filename: file.filename, note: file.note,
     period: file.period_start && file.period_end ? periodLabel(file.period_start, file.period_end) : '',
@@ -198,12 +250,20 @@ export function PayrollArchive({ archive, runs, employees, downloadArchive, down
       title: 'Payroll register', filename: `Mano-${run.pay_date}-payroll-register.pdf`,
       download: () => downloadRun(run, 'register', 'payroll-register'),
     }, ...run.lines.map(line => ({
-      ...base, id: `${run.id}/${line.employee.id}`, person: line.employee.name, personKey: line.employee.employee_code,
+      ...base, id: `${run.id}/${line.employee.id}`, person: line.employee.name, personKey: line.employee.employee_code, employeeCode: line.employee.employee_code,
       kind: 'paystub' as const, title: 'Vantage paystub', filename: `Mano-${run.pay_date}-${line.employee.employee_code}.pdf`,
       download: () => downloadRun(run, line.employee.id, line.employee.employee_code),
     }))]
   })
-  const files = [...historical, ...generated].sort((a, b) => (b.date || '').localeCompare(a.date || '') || a.title.localeCompare(b.title))
+  const files = [...historical, ...generated].sort((a, b) => {
+    const order = sort.value === 'employee' ? alphabetic.compare(a.person, b.person) :
+      sort.value === 'employeeId' ? alphabetic.compare(a.employeeCode || '', b.employeeCode || '') :
+        sort.value === 'title' ? alphabetic.compare(a.title, b.title) :
+          sort.value === 'filename' ? alphabetic.compare(a.filename, b.filename) :
+            (a.date || '').localeCompare(b.date || '')
+    return order * descending(sort.direction) || (b.date || '').localeCompare(a.date || '') ||
+      alphabetic.compare(a.title, b.title) || a.id.localeCompare(b.id)
+  })
   const matches = (file: HistoryFile) =>
     (!month || monthOf(file) === month) && (!employee || file.personKey === employee) && (!kind || file.kind === kind) &&
     `${file.person} ${file.personKey} ${file.filename} ${file.date} ${file.title}`.toLowerCase().includes(search.trim().toLowerCase())
@@ -227,10 +287,10 @@ export function PayrollArchive({ archive, runs, employees, downloadArchive, down
       employee={employee} setEmployee={setEmployee} employees={employees}
       extra={<><label>Document type<select value={kind} onChange={event => setKind(event.target.value)}>
         <option value="">All documents</option>{Object.entries(archiveLabels).map(([key, name]) => <option key={key} value={key}>{name}</option>)}
-      </select></label><label>Search archive<input type="search" value={search} onChange={event => setSearch(event.target.value)} placeholder="Employee, filename or date" /></label></>} />
+      </select></label><label>Search archive<input type="search" value={search} onChange={event => setSearch(event.target.value)} placeholder="Employee, filename or date" /></label>{sort.controls}</>} />
     {reviewCount > 0 && <button type="button" className={styles.reviewLink} onClick={() => { setKind('review'); setMonth(''); setEmployee(''); setSearch('') }}>
       {reviewCount} {reviewCount === 1 ? 'period needs' : 'periods need'} review</button>}
-    {!!selections.length && <GroupedHistory key={mode} items={selections} mode={mode} unit="record" render={sourceRows} />}
+    {!!selections.length && <GroupedHistory key={mode} items={selections} mode={mode} sort={sort} unit="record" render={sourceRows} />}
     {!!source.length && <details className={styles.group} open={kind === 'source' || undefined}><summary className={styles.groupHeading}><strong>Source files</strong><span>{source.length}</span></summary>{sourceRows(source)}</details>}
     {!selections.length && !source.length && <p className={styles.empty}>No files match these filters.</p>}
   </>
