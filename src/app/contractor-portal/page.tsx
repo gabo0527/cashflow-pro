@@ -408,7 +408,7 @@ export default function ContractorPortal() {
   const [selectedTimeDay, setSelectedTimeDay] = useState<{ projectId: string; date: string } | null>(null)
   const [showAllDescriptions, setShowAllDescriptions] = useState(false)
   const [timeLoaded, setTimeLoaded] = useState(false)
-  const [collapsedClients, setCollapsedClients] = useState<Set<string>>(new Set())
+  const [expandedClients, setExpandedClients] = useState<Set<string>>(() => new Set())
 
   // Expenses
   const [expenses, setExpenses] = useState<Expense[]>([])
@@ -1417,7 +1417,7 @@ export default function ContractorPortal() {
             <div className="v-card vUp vD2" style={{ overflow: 'hidden' }}>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '10px 20px', borderBottom: '1px solid rgba(15,23,42,0.06)', backgroundImage: 'repeating-linear-gradient(135deg, rgba(15,23,42,0.022) 0 1px, transparent 1px 12px)' }}>
                 <span style={{ fontSize: '10px', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.1em', color: '#94a3b8' }}>Log hours — {week.label}</span>
-                <button type="button" onClick={() => { if (!showAllDescriptions) setCollapsedClients(new Set()); setShowAllDescriptions(value => !value) }} aria-pressed={showAllDescriptions} style={{ fontFamily: 'inherit', fontSize: '11px', color: '#64748b', background: 'transparent', border: 0, cursor: 'pointer' }}>
+                <button type="button" onClick={() => setShowAllDescriptions(value => !value)} aria-pressed={showAllDescriptions} style={{ fontFamily: 'inherit', fontSize: '11px', color: '#64748b', background: 'transparent', border: 0, cursor: 'pointer' }}>
                   {showAllDescriptions ? 'Show selected day only' : 'Show all daily descriptions'}
                 </button>
               </div>
@@ -1444,27 +1444,33 @@ export default function ContractorPortal() {
                   <tbody>
                     {Object.entries(assignmentsByClient).map(([cid, { clientName, projects }]) => {
                       const color = clientColorMap[cid] || '#9ca3af'
+                      const isExpanded = expandedClients.has(cid)
+                      const clientTotal = projects.reduce((t, p) => t + Object.values(timeEntries[p.project_id]?.days || {}).reduce((sum: number, v: any) => sum + (parseFloat(v) || 0), 0), 0)
                       return (
                         <Fragment key={cid}>
-                          {(() => {
-                            const isCollapsed = collapsedClients.has(cid)
-                            const clientTotal = projects.reduce((t, p) => t + Object.values(timeEntries[p.project_id]?.days || {}).reduce((sum: number, v: any) => sum + (parseFloat(v) || 0), 0), 0)
-                            return (
-                          <tr onClick={() => { const n = new Set(collapsedClients); if (isCollapsed) { n.delete(cid) } else { n.add(cid) } setCollapsedClients(n) }} style={{ cursor: 'pointer', userSelect: 'none' }}>
-                            <td colSpan={9} style={{ padding: '6px 20px', background: '#f8fafc', borderTop: '1px solid rgba(15,23,42,0.06)', backgroundImage: 'repeating-linear-gradient(135deg, rgba(15,23,42,0.02) 0 1px, transparent 1px 12px)' }}>
-                              <span style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                          <tr>
+                            <td colSpan={9} style={{ padding: 0, background: '#f8fafc', borderTop: '1px solid rgba(15,23,42,0.06)', backgroundImage: 'repeating-linear-gradient(135deg, rgba(15,23,42,0.02) 0 1px, transparent 1px 12px)' }}>
+                              <button
+                                type="button"
+                                aria-expanded={isExpanded}
+                                onClick={() => setExpandedClients(current => {
+                                  const next = new Set(current)
+                                  if (next.has(cid)) next.delete(cid)
+                                  else next.add(cid)
+                                  return next
+                                })}
+                                style={{ display: 'flex', width: '100%', alignItems: 'center', justifyContent: 'space-between', padding: '6px 20px', border: 0, background: 'transparent', textAlign: 'left', cursor: 'pointer' }}
+                              >
                                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
-                                  <ChevronDown size={11} className={`cp-chev ${isCollapsed ? 'cp-closed' : ''}`} style={{ color: '#94a3b8' }} />
+                                  <ChevronDown size={11} aria-hidden="true" className={`cp-chev ${isExpanded ? '' : 'cp-closed'}`} style={{ color: '#94a3b8' }} />
                                   <span style={{ width: '7px', height: '7px', borderRadius: '2px', background: color, display: 'inline-block' }} />
                                   <span style={{ fontSize: '10px', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.08em', color: '#64748b' }}>{clientName}</span>
                                 </span>
                                 <span style={{ fontFamily: 'Archivo, sans-serif', fontSize: '11px', fontWeight: 700, color: '#64748b', fontVariantNumeric: 'tabular-nums' }}>{clientTotal > 0 ? `${clientTotal.toFixed(1)}h` : ''}</span>
-                              </span>
+                              </button>
                             </td>
                           </tr>
-                            )
-                          })()}
-                          {!collapsedClients.has(cid) && timesheetRowsByClient[cid].map(({ assignment: p, label, projectHeading, isScope }) => {
+                          {isExpanded && timesheetRowsByClient[cid].map(({ assignment: p, label, projectHeading, isScope }) => {
                             const entry = timeEntries[p.project_id]
                             const rowTotal = Object.values(entry?.days || {}).reduce((t: number, v: any) => t + (parseFloat(v) || 0), 0)
                             const descriptionRequired = isTimeAndMaterials(p.payment_type)
