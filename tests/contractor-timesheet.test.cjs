@@ -184,6 +184,8 @@ test('real portal opens only the selected project/day, closes on Enter, and expa
   const blackbirdProjects = [
     ['p9-cost', 'P9 - Panthalessa - Cost'],
     ['can-lle', 'CAN-1 - Procurement - LLE'],
+    ['anthropic-cost', 'Anthropic - Cost'],
+    ['nebius-ssd', 'Nebious Nuevo Leon MX - SSD'],
     ['p9-procurement', 'P9 - Panthalessa - Procurement'],
     ['standalone', 'BBD 1.5GW Site Estimate'],
     ['p9-schedule', 'P9 - Panthalessa - Schedule & Construction'],
@@ -254,33 +256,41 @@ test('real portal opens only the selected project/day, closes on Enter, and expa
     assert.equal(save().props.disabled, false)
     await act(async () => { hours()[0].props.onFocus() })
     assert.equal(notes()[0].props.value, 'Monday work')
-    assert.equal(hours().length, 8 * 7)
+    assert.equal(hours().length, (2 + blackbirdProjects.length) * 7)
     const timesheet = renderer.root.findAllByType('table')[0]
     const labels = timesheet.findByType('tbody').findAllByType('tr')
       .map(row => row.findAll(node => node.type === 'th' || node.type === 'td')[0]?.children[0])
       .filter(value => typeof value === 'string')
-    assert.deepEqual(labels.slice(-8), [
+    assert.deepEqual(labels.slice(-12), [
       'P9 - Panthalessa', 'Cost', 'Procurement', 'Schedule & Construction',
-      'CAN-1', 'Procurement - LLE', 'Procurement - Services', 'BBD 1.5GW Site Estimate',
+      'CAN-1', 'Procurement - LLE', 'Procurement - Services',
+      'Anthropic', 'Cost', 'Nebius Nuevo Leon', 'SSD', 'BBD 1.5GW Site Estimate',
     ])
     const procurementHours = hours().find(input => input.props['aria-label'].startsWith('BLACKBIRD, P9 - Panthalessa - Procurement,'))
     await act(async () => procurementHours.props.onChange({ target: { value: '2.5' } }))
     await act(async () => notes()[0].props.onChange({ target: { value: 'Compared vendor quotes' } }))
+    const ssdHours = hours().find(input => input.props['aria-label'].startsWith('BLACKBIRD, Nebious Nuevo Leon MX - SSD,'))
+    await act(async () => ssdHours.props.onChange({ target: { value: '1.5' } }))
+    await act(async () => notes()[0].props.onChange({ target: { value: 'Updated SSD deliverables' } }))
     await act(async () => save().props.onClick())
     const privateWrites = writes.filter(write => write.url === '/api/timesheet-drafts')
-    assert.equal(privateWrites.length, 8)
+    assert.equal(privateWrites.length, 2 + blackbirdProjects.length)
     const procurementDraft = privateWrites.find(write => write.body.project_id === 'p9-procurement').body
     assert.deepEqual(procurementDraft.daily_hours, { [firstDay]: 2.5 })
     assert.deepEqual(procurementDraft.daily_descriptions, { [firstDay]: 'Compared vendor quotes' })
+    const ssdDraft = privateWrites.find(write => write.body.project_id === 'nebius-ssd').body
+    assert.deepEqual(ssdDraft.daily_hours, { [firstDay]: 1.5 })
     assert.equal(writes.some(write => write.url === '/api/notify'), false)
     const submit = renderer.root.findAllByType('button').find(button => button.children.some(child => typeof child === 'string' && child.trim() === 'Submit week'))
     await act(async () => submit.props.onClick())
     const submitted = writes.find(write => write.url === '/api/contractor-timesheets').body
     assert.deepEqual(submitted.projects.map(project => project.project_id), [projectId, 'project-two', ...blackbirdProjects.map(([id]) => id)])
     assert.deepEqual(submitted.projects.find(project => project.project_id === 'p9-procurement').daily_descriptions, procurementDraft.daily_descriptions)
+    assert.deepEqual(submitted.projects.find(project => project.project_id === 'nebius-ssd').daily_descriptions, { [firstDay]: 'Updated SSD deliverables' })
     assert.equal(writes.some(write => write.url === '/api/notify'), true)
     await act(async () => renderer.root.findAllByType('button').find(b => b.findAllByType('span').some(s => s.children.includes('History'))).props.onClick())
     assert.match(JSON.stringify(renderer.toJSON()), /P9 - Panthalessa - Procurement/)
+    assert.match(JSON.stringify(renderer.toJSON()), /Nebious Nuevo Leon MX - SSD/)
     await act(async()=>renderer.root.findAllByType('button').find(b=>b.findAllByType('span').some(s=>s.children.includes('Invoices'))).props.onClick())
     await act(async()=>renderer.root.findAllByType('button').find(b=>b.children.some(c=>typeof c==='string' && c.includes('New invoice'))).props.onClick())
     assert.ok(!renderer.root.findAllByType('option').some(o=>o.props.value==='unassigned-client'))
