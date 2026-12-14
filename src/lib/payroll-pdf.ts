@@ -3,7 +3,7 @@ import path from 'node:path'
 import { PDFDocument, rgb } from 'pdf-lib'
 import fontkit from '@pdf-lib/fontkit'
 import type { PDFPage } from 'pdf-lib'
-import { addMoney, dollars, emptyMoney, payrollFields, totalWithheld } from './payroll'
+import { addMoney, dollars, emptyMoney, paymentMethods, payrollFields, totalWithheld } from './payroll'
 import type { PayrollRun, RunLine } from './payroll'
 
 const night = rgb(36 / 255, 51 / 255, 59 / 255)
@@ -55,7 +55,8 @@ async function makePdf(run: PayrollRun, employer: string, assets: { logo: Uint8A
     text(dollars(current.net), left + 14, 529, 26, true, false, 225, white)
     text('NET PAY YEAR TO DATE', right - 14, 561, 9, true, true, 230, white)
     text(dollars(ytd.net), right - 14, 529, 24, true, true, 225, white)
-    text('Payroll finalized. Wage payment is handled separately.', left, 487, 9)
+    text(line.payment_method ? `Planned payment method: ${paymentMethods[line.payment_method]}. Wage payment is handled separately.` :
+      'Payroll finalized. Wage payment is handled separately.', left, 487, 9)
     const columns = [446, 554]
     const row = (label: string, now: number, y: number, annual?: number, strong = false) => {
       text(label, left + 9, y, 10, strong, false, 267)

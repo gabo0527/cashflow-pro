@@ -118,3 +118,14 @@ test('withholding totals and exports use pay date, selected employees and record
   assert.equal(restored.getPageCount(), 1)
   if (process.env.PAYROLL_SAMPLE_DIR) fs.writeFileSync(path.join(process.env.PAYROLL_SAMPLE_DIR, 'withholding-report.pdf'), pdf)
 })
+
+test('employee compensation suggests scheduled salary and calculates approved hourly earnings', () => {
+  const salary = { frequency: 'Biweekly', setup: { pay_type: 'Salary Non-Exempt', annual_salary: 7_200_000, paychecks_per_year: 27 } }
+  assert.equal(engine.regularSalary(salary), 266667)
+  assert.equal(engine.regularSalary({ ...salary, setup: { ...salary.setup, paychecks_per_year: undefined } }), 276923)
+  assert.equal(engine.regularSalary({ frequency: 'Monthly' }), null)
+  const hourly = { frequency: 'Weekly', setup: { pay_type: 'Hourly', hourly_rate: 1825 } }
+  assert.equal(engine.regularHourly(hourly, 3750), 68438)
+  assert.equal(engine.regularSalary(hourly), null)
+  assert.equal(engine.regularHourly(salary, 4000), null)
+})

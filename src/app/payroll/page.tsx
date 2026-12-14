@@ -4,18 +4,17 @@ import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
 import { Plus } from 'lucide-react'
 import { supabase } from '@/lib/supabase'
-import { addMoney, dollars, emptyMoney, openingFields, payrollFrequencies, taxFields } from '@/lib/payroll'
-import type { PayrollArchiveItem, PayrollEmployee, PayrollRun } from '@/lib/payroll'
+import { addMoney, dollars, emptyMoney, openingFields, paymentMethods, regularHourly, regularSalary, taxFields } from '@/lib/payroll'
+import type { PayrollArchiveItem, PayrollEmployee, PayrollPayment, PayrollRun } from '@/lib/payroll'
 import styles from './payroll.module.css'
 import { PayrollArchive, RunsHistory } from './history'
 import { WithholdingView } from './withholding'
+import { EmployeePayTerms, EmployeePaymentMethod, EmployeeSetup } from './employee-setup'
 import type { ReportOptions } from '@/lib/payroll-report'
 
 type Tab = 'Runs' | 'Employees' | 'YTD withholding' | 'Archive'
 type Dates = Pick<PayrollRun, 'pay_date' | 'period_start' | 'period_end'>
-type Entry = { employeeId: string; regular: string; overtime: string; otherEarnings: string; pr: string; other: string }
-type EmployeeInput = Omit<PayrollEmployee, 'id' | 'sinot_plan'> & { id?: string; sinot_plan: PayrollEmployee['sinot_plan'] | '' }
-const newEmployee: EmployeeInput = { name: '', employee_code: '', frequency: 'Biweekly', jurisdiction: 'PR', sinot_plan: '', active: true }
+type Entry = { employeeId: string; regular: string; overtime: string; otherEarnings: string; pr: string; other: string; regularHours: string }
 const entryFields = [
   ['regular', 'Regular earnings'], ['overtime', 'Overtime earnings'], ['otherEarnings', 'Other earnings'],
   ['pr', 'PR income tax (CPA-approved)'], ['other', 'Other deductions (post-tax)'],
@@ -45,12 +44,14 @@ export default function PayrollPage() {
   const [employees, setEmployees] = useState<PayrollEmployee[]>([])
   const [runs, setRuns] = useState<PayrollRun[]>([])
   const [archive, setArchive] = useState<PayrollArchiveItem[]>([])
+  const [recorded, setRecorded] = useState<PayrollPayment[]>([])
+  const [paid, setPaid] = useState<PayrollPayment[]>([])
   const [error, setError] = useState('')
   const [loadError, setLoadError] = useState('')
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(false)
   const [reload, setReload] = useState(0)
-  const [employeeForm, setEmployeeForm] = useState<EmployeeInput | null>(null)
+  const [employeeForm, setEmployeeForm] = useState<PayrollEmployee | 'new' | null>(null)
   const [runId, setRunId] = useState('')
   const [form, setForm] = useState<Dates>({ pay_date: '', period_start: '', period_end: '' })
   const [entries, setEntries] = useState<Entry[]>([])
@@ -68,6 +69,8 @@ export default function PayrollPage() {
         setEmployees(result.employees)
         setRuns(result.runs)
         setArchive(result.archive)
+        setRecorded(result.recorded ?? [])
+        setPaid(result.paid ?? [])
         setRecordYear(year)
       }).catch(failure => {
         if (!controller.signal.aborted) setLoadError(failure.message)
@@ -84,20 +87,26 @@ export default function PayrollPage() {
     setError('')
     setNotice('')
   }
-  function toggleEmployee(id: string, include: boolean) {
+  function addEmployee() {
+    setTab('Employees')
+    setEmployeeForm('new')
+    setError('')
+    setNotice('')
+  }
+  function toggleEmployee(employee: PayrollEmployee, include: boolean) {
     setPreview(null)
+    const regular = regularSalary(employee)
     setEntries(current => include
-      ? [...current, { employeeId: id, regular: '', overtime: '0', otherEarnings: '0', pr: '', other: '0' }]
-      : current.filter(entry => entry.employeeId !== id))
+      ? [...current, { employeeId: employee.id, regular: regular === null ? '' : (regular / 100).toFixed(2),
+        overtime: '0', otherEarnings: '0', pr: '', other: '0', regularHours: '' }]
+      : current.filter(entry => entry.employeeId !== employee.id))
   }
 
-  async function saveEmployee(event: FormEvent) {
-    event.preventDefault()
-    if (!employeeForm) return
+  async function saveEmployee(values: unknown) {
     setBusy(true)
     setError('')
     try {
-      await request('', { ...employeeForm, action: 'employee' })
+      await request('', { ...(values as object), action: 'employee' })
       setEmployeeForm(null)
       setNotice('Employee saved.')
       setReload(value => value + 1)
@@ -105,6 +114,18 @@ export default function PayrollPage() {
       setError((failure as Error).message)
     } finally {
       setBusy(false)
+    }
+  }
+
+  async function recordPayment(values: { runId: string; employeeId: string; paidOn: string; method: string; reference: string }) {
+    try {
+      await request('', { ...values, action: 'record-payment' })
+      setNotice('External payment recorded.')
+      setReload(value => value + 1)
+      return true
+    } catch (failure) {
+      setError((failure as Error).message)
+      return false
     }
   }
 
@@ -183,7 +204,10 @@ export default function PayrollPage() {
     <div className={styles.payroll}>
       <header className={styles.heading}>
         <div><h1>Payroll</h1><p>Puerto Rico employee payroll, paystubs and withholding totals.</p></div>
-        {available && tab === 'Runs' && !runId && <button type="button" onClick={startRun} disabled={!employees.some(employee => employee.active)}><Plus size={17} /> New payroll run</button>}
+        {available && tab === 'Runs' && !runId && <div className={styles.actions}>
+          <button type="button" className={styles.secondary} onClick={addEmployee}><Plus size={16} /> Add employee</button>
+          <button type="button" onClick={startRun} disabled={!employees.some(employee => employee.active)}><Plus size={17} /> New payroll run</button>
+        </div>}
       </header>
       {loadError && <p role="alert" className={styles.error}>{loadError} <button type="button" onClick={() => setReload(value => value + 1)}>Retry</button></p>}
       {!available && !loadError && <p role="status">Loading payroll…</p>}
@@ -203,31 +227,22 @@ export default function PayrollPage() {
         {notice && <p role="status" className={styles.notice}>{notice}</p>}
 
         {tab === 'Employees' && <section className={styles.panel}>
-          <div className={styles.sectionHeading}><h2>Employees</h2>
-            {!employeeForm && <button type="button" onClick={() => setEmployeeForm(newEmployee)}><Plus size={16} /> Add employee</button>}
+          <div className={styles.sectionHeading}><div><h2>{employeeForm === 'new' ? 'Set up a new employee' : employeeForm ? `Edit ${employeeForm.name}` : 'Employee payroll setup'}</h2>
+            <p>Manage compensation, pay frequency, payment method, and Puerto Rico withholding details.</p></div>
+            {!employeeForm && <button type="button" className={styles.primary} onClick={addEmployee}><Plus size={16} /> Add employee</button>}
           </div>
-          {employeeForm && <form onSubmit={saveEmployee} className={styles.form}>
-            <div className={styles.fields}>
-              <label>Full name<input required maxLength={120} value={employeeForm.name} onChange={event => setEmployeeForm({ ...employeeForm, name: event.target.value })} /></label>
-              <label>Employee ID<input required maxLength={35} value={employeeForm.employee_code} onChange={event => setEmployeeForm({ ...employeeForm, employee_code: event.target.value })} /></label>
-              <label>Jurisdiction<input value="Puerto Rico" readOnly /></label>
-              <label>Pay frequency<select value={employeeForm.frequency} onChange={event => setEmployeeForm({ ...employeeForm, frequency: event.target.value as PayrollEmployee['frequency'] })}>
-                {payrollFrequencies.map(frequency => <option key={frequency}>{frequency}</option>)}
-              </select></label>
-              <label>SINOT public plan<select required value={employeeForm.sinot_plan} onChange={event => setEmployeeForm({ ...employeeForm, sinot_plan: event.target.value as EmployeeInput['sinot_plan'] })}>
-                <option value="">Choose confirmed setup</option><option value="shared">Employee and employer share (0.30% each)</option><option value="employer">Employer pays all (0.60%)</option>
-              </select></label>
-              <label className={styles.check}><input type="checkbox" checked={employeeForm.active} onChange={event => setEmployeeForm({ ...employeeForm, active: event.target.checked })} /> Active employee</label>
-            </div>
-            <div className={styles.actions}><button type="submit" disabled={busy}>Save employee</button><button type="button" disabled={busy} onClick={() => setEmployeeForm(null)}>Cancel</button></div>
-          </form>}
-          {employees.length === 0 ? <p>Add your first Puerto Rico employee to start a payroll run.</p> :
-            <div className={styles.scroll}><table><thead><tr><th>Employee</th><th>ID</th><th>Frequency</th><th>SINOT</th><th>Status</th><th>Edit</th></tr></thead>
+          {employeeForm && <EmployeeSetup key={employeeForm === 'new' ? 'new' : employeeForm.id}
+            employee={employeeForm === 'new' ? null : employeeForm} busy={busy} save={saveEmployee} close={() => setEmployeeForm(null)} />}
+          {!employeeForm && (employees.length === 0 ? <p>Add your first Puerto Rico employee to start a payroll run.</p> :
+            <div className={styles.scroll}><table className={styles.historyTable}>
+              <thead><tr><th>Employee</th><th>Compensation</th><th>Pay frequency</th><th>Payment method</th><th>Status</th><th>Setup</th></tr></thead>
               <tbody>{employees.map(employee => <tr key={employee.id}>
-                <th scope="row">{employee.name}</th><td>{employee.employee_code}</td><td>{employee.frequency}</td>
-                <td>{employee.sinot_plan === 'shared' ? 'Shared' : 'Employer pays'}</td><td>{employee.active ? 'Active' : 'Inactive'}</td>
-                <td><button type="button" aria-label={`Edit ${employee.name}`} onClick={() => setEmployeeForm(employee)}>Edit</button></td>
-              </tr>)}</tbody></table></div>}
+                <th scope="row">{employee.name}<small>{employee.employee_code}</small></th>
+                <td><EmployeePayTerms employee={employee} /></td><td>{employee.frequency}</td><td><EmployeePaymentMethod employee={employee} /></td>
+                <td>{employee.active ? 'Active' : 'Inactive'}</td>
+                <td><button type="button" aria-label={`Edit payroll setup for ${employee.name}`} onClick={() => setEmployeeForm(employee)}>Edit setup</button></td>
+              </tr>)}</tbody>
+            </table></div>)}
         </section>}
 
         {tab === 'Runs' && runId && <section className={styles.panel}>
@@ -245,13 +260,23 @@ export default function PayrollPage() {
               {employees.filter(employee => employee.active).map(employee => {
                 const entry = entries.find(item => item.employeeId === employee.id)
                 return <div className={styles.employee} key={employee.id}>
-                  <label className={styles.check}><input type="checkbox" checked={Boolean(entry)} onChange={event => toggleEmployee(employee.id, event.target.checked)} />
-                    {employee.name} <span>{employee.frequency}</span></label>
-                  {entry && <div className={styles.fields}>{entryFields.map(([key, label]) => <label key={key}>{label}
+                  <label className={styles.check}><input type="checkbox" checked={Boolean(entry)} onChange={event => toggleEmployee(employee, event.target.checked)} />
+                    {employee.name} <span>{employee.frequency}{employee.setup?.payment_method ? ` · ${paymentMethods[employee.setup.payment_method]}` : ' · Payment method to confirm'}</span></label>
+                  {entry && <div className={styles.fields}>
+                    {employee.setup?.pay_type === 'Hourly' && employee.setup.hourly_rate && <label>Approved regular hours
+                      <input inputMode="decimal" placeholder="Optional" value={entry.regularHours} onChange={event => {
+                        const hours = event.target.value
+                        const estimate = /^[0-9]{1,3}(\.[0-9]{1,2})?$/.test(hours) ? regularHourly(employee, Math.round(Number(hours) * 100)) : null
+                        setPreview(null)
+                        setEntries(current => current.map(item => item.employeeId === employee.id ?
+                          { ...item, regularHours: hours, regular: estimate === null ? '' : (estimate / 100).toFixed(2) } : item))
+                      }} />
+                    </label>}
+                    {entryFields.map(([key, label]) => <label key={key}>{label}
                     <input required inputMode="decimal" pattern="[0-9]{1,7}(\.[0-9]{1,2})?" value={entry[key]}
                       onChange={event => {
                         setPreview(null)
-                        setEntries(current => current.map(item => item.employeeId === employee.id ? { ...item, [key]: event.target.value } : item))
+                        setEntries(current => current.map(item => item.employeeId === employee.id ? { ...item, [key]: event.target.value, ...(key === 'regular' ? { regularHours: '' } : {}) } : item))
                       }} />
                   </label>)}</div>}
                 </div>
@@ -277,10 +302,10 @@ export default function PayrollPage() {
 
         {tab === 'Runs' && <section className={styles.panel}>
           <h2>Payroll runs</h2>
-          <p>Browse finalized and imported payroll by pay date. Processing times are shown in Puerto Rico time.</p>
+          <p>See each employee’s pay by month and confirm payments made outside Vantage.</p>
           {!finalizedRuns.length && !employees.some(employee => employee.active) &&
             <button type="button" onClick={() => setTab('Employees')}>Set up an employee</button>}
-          <RunsHistory key={`${year}/${selected}`} runs={finalizedRuns} employees={employees} selected={selected}
+          <RunsHistory key={`${year}/${selected}`} runs={finalizedRuns} employees={employees} selected={selected} recorded={recorded} paid={paid} recordPayment={recordPayment}
             download={(run, document, label) => void download(run, document, label)} />
         </section>}
 
