@@ -5,10 +5,10 @@ import type { FormEvent } from 'react'
 import { Download, Plus } from 'lucide-react'
 import { supabase } from '@/lib/supabase'
 import { addMoney, dollars, emptyMoney, openingFields, payrollFrequencies, taxFields, totalWithheld } from '@/lib/payroll'
-import type { Money, PayrollEmployee, PayrollRun } from '@/lib/payroll'
+import type { Money, PayrollArchiveItem, PayrollEmployee, PayrollRun } from '@/lib/payroll'
 import styles from './payroll.module.css'
 
-type Tab = 'Runs' | 'Employees' | 'YTD withholding'
+type Tab = 'Runs' | 'Employees' | 'YTD withholding' | 'Archive'
 type Dates = Pick<PayrollRun, 'pay_date' | 'period_start' | 'period_end'>
 type Entry = { employeeId: string; regular: string; overtime: string; otherEarnings: string; pr: string; other: string }
 type EmployeeInput = Omit<PayrollEmployee, 'id' | 'sinot_plan'> & { id?: string; sinot_plan: PayrollEmployee['sinot_plan'] | '' }
@@ -41,6 +41,8 @@ export default function PayrollPage() {
   const [recordYear, setRecordYear] = useState('')
   const [employees, setEmployees] = useState<PayrollEmployee[]>([])
   const [runs, setRuns] = useState<PayrollRun[]>([])
+  const [archive, setArchive] = useState<PayrollArchiveItem[]>([])
+  const [archiveFilter, setArchiveFilter] = useState('')
   const [error, setError] = useState('')
   const [loadError, setLoadError] = useState('')
   const [notice, setNotice] = useState('')
@@ -64,6 +66,7 @@ export default function PayrollPage() {
         if (controller.signal.aborted) return
         setEmployees(result.employees)
         setRuns(result.runs)
+        setArchive(result.archive)
         setRecordYear(year)
       }).catch(failure => {
         if (!controller.signal.aborted) setLoadError(failure.message)
@@ -146,14 +149,14 @@ export default function PayrollPage() {
     }
   }
 
-  async function download(run: PayrollRun, document: string, label: string) {
+  async function downloadFile(query: string, filename: string) {
     setError('')
     try {
-      const response = await request(`?run=${run.id}&document=${document}`)
+      const response = await request(query)
       const url = URL.createObjectURL(await response.blob())
       const anchor = window.document.createElement('a')
       anchor.href = url
-      anchor.download = `Mano-${run.pay_date}-${label.replace(/[^a-z0-9-]/gi, '-')}.pdf`
+      anchor.download = filename
       anchor.click()
       window.setTimeout(() => URL.revokeObjectURL(url), 30_000)
     } catch (failure) {
@@ -161,6 +164,11 @@ export default function PayrollPage() {
     }
   }
 
+  function download(run: PayrollRun, document: string, label: string) {
+    return downloadFile(`?run=${run.id}&document=${document}`, `Mano-${run.pay_date}-${label.replace(/[^a-z0-9-]/gi, '-')}.pdf`)
+  }
+
+  const archiveLabels = { original: 'Original PDF', reconstructed: 'Reconstructed PDF', register: 'Historical register', source: 'Source workbook', review: 'Needs review' }
   const balances = new Map<string, { employee: PayrollEmployee; money: Money }>()
   if (recordYear === year) {
     for (const run of runs) {
@@ -187,7 +195,7 @@ export default function PayrollPage() {
       {available && <>
         <div className={styles.toolbar}>
           <nav aria-label="Payroll views">
-            {(['Runs', 'Employees', 'YTD withholding'] as const).map(view =>
+            {(['Runs', 'Employees', 'YTD withholding', 'Archive'] as const).map(view =>
               <button key={view} type="button" aria-pressed={view === tab} onClick={() => { setTab(view); setError(''); setNotice('') }}>{view}</button>)}
           </nav>
           {tab !== 'Employees' && <label className={styles.year}>Tax year
@@ -278,12 +286,27 @@ export default function PayrollPage() {
           {finalizedRuns.map(run => <details key={run.id} open={selected === run.id || undefined} onToggle={event => {
             if (!event.currentTarget.open && selected === run.id) setSelected('')
           }}>
-            <summary><strong>{run.pay_date}</strong><span>{run.period_start} to {run.period_end}</span><span>{run.lines.length} {run.lines.length === 1 ? 'employee' : 'employees'}</span><span>{dollars(runTotals(run).net)} net pay</span></summary>
+            <summary><strong>{run.pay_date}</strong><span>{run.period_start} to {run.period_end}</span>{run.source_reference?.startsWith('Imported payroll') && <span>Imported</span>}<span>{run.lines.length} {run.lines.length === 1 ? 'employee' : 'employees'}</span><span>{dollars(runTotals(run).net)} net pay</span></summary>
             <div className={styles.documents}><button type="button" onClick={() => void download(run, 'register', 'payroll-register')}><Download size={16} /> Payroll register</button>
               {run.lines.map(line => <button type="button" key={line.employee.id} onClick={() => void download(run, line.employee.id, line.employee.employee_code)}><Download size={16} /> {line.employee.name} paystub</button>)}</div>
           </details>)}
         </section>}
 
+        {tab === 'Archive' && <section className={styles.panel}>
+          <div className={styles.sectionHeading}>
+            <div><h2>{year} payroll archive</h2><p>Original files, reconstructed statements, and import exceptions.</p></div>
+            <label>Find a file<input type="search" value={archiveFilter} onChange={event => setArchiveFilter(event.target.value)} /></label>
+          </div>
+          {archive.length === 0 ? <p>No archived payroll files in {year}.</p> : <div className={styles.scroll}><table>
+            <thead><tr><th>Document</th><th>Type</th><th>Employee ID</th><th>Pay date</th><th>Period</th><th>File</th></tr></thead>
+            <tbody>{archive.filter(file => `${file.filename} ${file.pay_date} ${file.employee_code} ${archiveLabels[file.kind]}`.toLowerCase().includes(archiveFilter.trim().toLowerCase())).map(file => <tr key={file.id}>
+              <th scope="row">{file.filename}{file.note && <small>{file.note}</small>}</th>
+              <td>{archiveLabels[file.kind]}</td><td>{file.employee_code || '—'}</td><td>{file.pay_date || '—'}</td>
+              <td>{file.period_start ? `${file.period_start} to ${file.period_end}` : '—'}</td>
+              <td>{file.media_type && <button type="button" onClick={() => void downloadFile(`?archive=${file.id}`, file.filename)}><Download size={16} /> Download</button>}</td>
+            </tr>)}</tbody>
+          </table></div>}
+        </section>}
         {tab === 'YTD withholding' && <section className={styles.panel}>
           <div className={styles.sectionHeading}><div><h2>{year} year-to-date withholding</h2><p>Based on finalized payroll and verified opening balances by pay date.</p></div>
             <label>Find an employee<input type="search" value={filter} onChange={event => setFilter(event.target.value)} /></label>
@@ -313,6 +336,7 @@ export default function PayrollPage() {
                   {taxFields.map(([key]) => <td key={key}>{dollars(money[key])}</td>)}<td>{dollars(totalWithheld(money))}</td></tr>)}</tbody>
               <tfoot><tr><th scope="row">Company total</th>{taxFields.map(([key]) => <td key={key}>{dollars(companyTotal[key])}</td>)}<td>{dollars(totalWithheld(companyTotal))}</td></tr></tfoot>
             </table></div>}
+          {archive.some(file => file.kind === 'review') && <p>Some imported periods need reconciliation and are excluded from these totals. See the Archive for affected dates.</p>}
         </section>}
       </>}
     </div>
