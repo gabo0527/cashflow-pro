@@ -180,14 +180,41 @@ test('real portal opens only the selected project/day, closes on Enter, and expa
   fixture.clients.push({id:'unassigned-client',name:'Unassigned Client'})
   fixture.bill_rates.push({client_id:'unassigned-client',cost_type:'hourly',rate:100})
   fixture.projects.push({id:'management',name:'Unselected Management',client_id:'client-one',company_id:'company',status:'active',is_active:true},{id:'unassigned',name:'Unassigned Project',client_id:'unassigned-client',company_id:'company',status:'active',is_active:true})
+  fixture.clients.push({ id: 'blackbird', name: 'BLACKBIRD' })
+  const blackbirdProjects = [
+    ['p9-cost', 'P9 - Panthalessa - Cost'],
+    ['can-lle', 'CAN-1 - Procurement - LLE'],
+    ['p9-procurement', 'P9 - Panthalessa - Procurement'],
+    ['standalone', 'BBD 1.5GW Site Estimate'],
+    ['p9-schedule', 'P9 - Panthalessa - Schedule & Construction'],
+    ['can-services', 'CAN-1 - Procurement - Services'],
+  ]
+  for (const [id, name] of blackbirdProjects) {
+    fixture.projects.push({ id, name, client_id: 'blackbird', company_id: 'company', status: 'active', is_active: true })
+    fixture.team_project_assignments.push({ company_id: 'company', is_active: true, project_id: id, payment_type: 'tm' })
+  }
   const supabase = { from(table) {
     const builder = { then(resolve) { return Promise.resolve({ data: fixture[table] || [], error: null }).then(resolve) } }
-    for (const method of ['select', 'eq', 'gte', 'lte', 'order', 'limit', 'single']) builder[method] = () => builder
+    for (const method of ['select', 'eq', 'neq', 'gte', 'lte', 'order', 'limit', 'single']) builder[method] = () => builder
     return builder
   } }
   const originalFetch = global.fetch
-  global.fetch = async url => ({ ok: true, status: 200, json: async () => url === '/api/contractor-auth/me'
-    ? { authenticated: true, contractor: { email: 'test@example.test' } } : { drafts: [] } })
+  const writes = []
+  global.fetch = async (url, options) => {
+    let body = { drafts: [] }
+    if (url === '/api/contractor-auth/me') body = { authenticated: true, contractor: { email: 'test@example.test' } }
+    if (options?.method === 'POST') {
+      const requestBody = JSON.parse(options.body)
+      writes.push({ url, body: requestBody })
+      if (url === '/api/contractor-timesheets') {
+        body = { entries: requestBody.projects.flatMap(project =>
+          daily.dailySubmissionRows(project.project_id, project, 0)
+        ) }
+        fixture.time_entries = body.entries.map((entry, index) => ({ ...entry, id: String(index), status: 'submitted' }))
+      }
+    }
+    return { ok: true, status: 200, json: async () => body }
+  }
   const icons = new Proxy({ __esModule: true }, { get: (target, name) => name === '__esModule' ? true : () => null })
   const Page = loadTS('src/app/contractor-portal/page.tsx', {
     '@supabase/supabase-js': { createClient: () => supabase },
@@ -227,6 +254,33 @@ test('real portal opens only the selected project/day, closes on Enter, and expa
     assert.equal(save().props.disabled, false)
     await act(async () => { hours()[0].props.onFocus() })
     assert.equal(notes()[0].props.value, 'Monday work')
+    assert.equal(hours().length, 8 * 7)
+    const timesheet = renderer.root.findAllByType('table')[0]
+    const labels = timesheet.findByType('tbody').findAllByType('tr')
+      .map(row => row.findAll(node => node.type === 'th' || node.type === 'td')[0]?.children[0])
+      .filter(value => typeof value === 'string')
+    assert.deepEqual(labels.slice(-8), [
+      'P9 - Panthalessa', 'Cost', 'Procurement', 'Schedule & Construction',
+      'CAN-1', 'Procurement - LLE', 'Procurement - Services', 'BBD 1.5GW Site Estimate',
+    ])
+    const procurementHours = hours().find(input => input.props['aria-label'].startsWith('BLACKBIRD, P9 - Panthalessa - Procurement,'))
+    await act(async () => procurementHours.props.onChange({ target: { value: '2.5' } }))
+    await act(async () => notes()[0].props.onChange({ target: { value: 'Compared vendor quotes' } }))
+    await act(async () => save().props.onClick())
+    const privateWrites = writes.filter(write => write.url === '/api/timesheet-drafts')
+    assert.equal(privateWrites.length, 8)
+    const procurementDraft = privateWrites.find(write => write.body.project_id === 'p9-procurement').body
+    assert.deepEqual(procurementDraft.daily_hours, { [firstDay]: 2.5 })
+    assert.deepEqual(procurementDraft.daily_descriptions, { [firstDay]: 'Compared vendor quotes' })
+    assert.equal(writes.some(write => write.url === '/api/notify'), false)
+    const submit = renderer.root.findAllByType('button').find(button => button.children.some(child => typeof child === 'string' && child.trim() === 'Submit week'))
+    await act(async () => submit.props.onClick())
+    const submitted = writes.find(write => write.url === '/api/contractor-timesheets').body
+    assert.deepEqual(submitted.projects.map(project => project.project_id), [projectId, 'project-two', ...blackbirdProjects.map(([id]) => id)])
+    assert.deepEqual(submitted.projects.find(project => project.project_id === 'p9-procurement').daily_descriptions, procurementDraft.daily_descriptions)
+    assert.equal(writes.some(write => write.url === '/api/notify'), true)
+    await act(async () => renderer.root.findAllByType('button').find(b => b.findAllByType('span').some(s => s.children.includes('History'))).props.onClick())
+    assert.match(JSON.stringify(renderer.toJSON()), /P9 - Panthalessa - Procurement/)
     await act(async()=>renderer.root.findAllByType('button').find(b=>b.findAllByType('span').some(s=>s.children.includes('Invoices'))).props.onClick())
     await act(async()=>renderer.root.findAllByType('button').find(b=>b.children.some(c=>typeof c==='string' && c.includes('New invoice'))).props.onClick())
     assert.ok(!renderer.root.findAllByType('option').some(o=>o.props.value==='unassigned-client'))
