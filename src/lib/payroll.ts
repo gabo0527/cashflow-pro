@@ -35,6 +35,7 @@ export type RunLine = {
 export type PayrollRun = {
   id: string
   kind?: 'payroll' | 'opening'
+  source_reference?: string | null
   pay_date: string
   period_start: string
   period_end: string
@@ -100,3 +101,15 @@ export const openingFields = [
   ...taxFields,
   ['other', 'Other deductions'], ['net', 'Net pay'],
 ] as const
+
+export type PayrollArchiveItem = {
+  id: string
+  pay_date: string | null
+  period_start: string | null
+  period_end: string | null
+  employee_code: string | null
+  kind: 'original' | 'reconstructed' | 'register' | 'source' | 'review'
+  filename: string
+  note: string | null
+  media_type: string | null
+}

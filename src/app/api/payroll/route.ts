@@ -8,7 +8,8 @@ import { payrollDocuments } from '@/lib/payroll-pdf'
 export const dynamic = 'force-dynamic'
 
 const employeeColumns = 'id,name,employee_code,jurisdiction,frequency,sinot_plan,active'
-const runColumns = 'id,kind,pay_date,period_start,period_end,lines'
+const runColumns = 'id,kind,pay_date,period_start,period_end,lines,source_reference'
+const archiveColumns = 'id,pay_date,period_start,period_end,employee_code,kind,filename,note,media_type'
 const json = (data: unknown, status = 200) => NextResponse.json(data, {
   status, headers: { 'Cache-Control': 'private, no-store' },
 })
@@ -56,6 +57,22 @@ export async function GET(request: Request) {
   const params = new URL(request.url).searchParams
   if (params.has('access')) return json({ allowed: true })
   try {
+    const archive = params.get('archive')
+    if (archive !== null) {
+      if (!asId(archive)) return json({ error: 'Invalid archive document.' }, 400)
+      const { data, error } = await context.db.from('payroll_history_archive')
+        .select('content_base64,media_type,filename').eq('company_id', context.companyId)
+        .eq('published', true).eq('id', archive).maybeSingle()
+      if (error) throw error
+      if (!data?.content_base64) return json({ error: 'Archive document not found.' }, 404)
+      return new Response(new Uint8Array(Buffer.from(data.content_base64, 'base64')), {
+        headers: {
+          'Content-Type': data.media_type,
+          'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(data.filename).replace(/['()*]/g, c => '%' + c.charCodeAt(0).toString(16))}`,
+          'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff',
+        },
+      })
+    }
     const run = params.get('run')
     if (run !== null) {
       const document = params.get('document') || 'register'
@@ -75,12 +92,16 @@ export async function GET(request: Request) {
     }
     const year = params.get('year') || ''
     if (!/^20\d{2}$/.test(year)) return json({ error: 'Select a tax year.' }, 400)
-    const [employees, runs] = await Promise.all([
+    const [employees, runs, archiveList] = await Promise.all([
       context.db.from('payroll_employees').select(employeeColumns).eq('company_id', context.companyId).order('name'),
       history(context, year),
+      context.db.from('payroll_history_archive').select(archiveColumns)
+        .eq('company_id', context.companyId).eq('published', true).eq('tax_year', Number(year))
+        .order('pay_date', { ascending: false, nullsFirst: true }).order('kind').order('filename'),
     ])
+    if (archiveList.error) throw archiveList.error
     if (employees.error) throw employees.error
-    return json({ employees: employees.data, runs })
+    return json({ employees: employees.data, runs, archive: archiveList.data })
   } catch {
     return json({ error: 'Payroll records could not be loaded.' }, 503)
   }
@@ -189,6 +210,9 @@ export async function POST(request: Request) {
     const balances = new Map<string, Money>()
     for (const past of runs) {
       for (const line of past.lines) {
+        if (ids.includes(line.employee.id) && past.source_reference?.startsWith('Imported payroll')) {
+          throw new InputError(`${line.employee.name}: this tax year contains imported history. Have the CPA reconcile historical taxable wage bases before running more payroll in this year.`)
+        }
         if (ids.includes(line.employee.id) && (past.pay_date > pay_date || (past.kind === 'opening' && past.pay_date === pay_date))) {
           throw new InputError(`${line.employee.name}: use a pay date after their opening balance and on or after their latest finalized check.`)
         }
