@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
   LayoutDashboard,
+  Wallet,
   Users,
   FolderKanban,
   Clock3,
@@ -19,7 +20,7 @@ import {
 } from "lucide-react";
 import VantageLogo from "@/components/brand/VantageLogo";
 import {
-  workspaceDestinations,
+  visibleWorkspaceDestinations,
   personalDestinations,
 } from "@/lib/workspace-navigation";
 interface SidebarProps {
@@ -29,6 +30,7 @@ interface SidebarProps {
   onSignOut: () => void;
   userRole?: "owner" | "admin" | "member" | "viewer" | "employee" | string;
   mobileOpen?: boolean;
+  payrollAllowed?: boolean;
   onMobileClose?: () => void;
 }
 const icons: Record<string, typeof LayoutDashboard> = {
@@ -38,6 +40,7 @@ const icons: Record<string, typeof LayoutDashboard> = {
   time: Clock3,
   contractors: ClipboardList,
   team: UserRound,
+  payroll: Wallet,
   reports: BarChart3,
   sage: MessageSquare,
   settings: Settings,
@@ -49,12 +52,13 @@ export default function Sidebar({
   onSignOut,
   userRole = "owner",
   mobileOpen = false,
+  payrollAllowed = false,
   onMobileClose,
 }: SidebarProps) {
   const pathname = usePathname();
   const destinations =
     userRole === "owner" || userRole === "admin"
-      ? workspaceDestinations
+      ? visibleWorkspaceDestinations(payrollAllowed)
       : personalDestinations;
   return (
     <aside

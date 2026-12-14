@@ -15,7 +15,7 @@ import {
 import {
   workspaceContext,
   findDestinations,
-  workspaceDestinations,
+  visibleWorkspaceDestinations,
 } from "@/lib/workspace-navigation";
 interface HeaderProps {
   userEmail?: string;
@@ -25,6 +25,7 @@ interface HeaderProps {
   onSignOut?: () => void;
   onOpenNavigation?: () => void;
   navigationOpen?: boolean;
+  payrollAllowed?: boolean;
 }
 export default function Header({
   userEmail,
@@ -34,6 +35,7 @@ export default function Header({
   onSignOut,
   onOpenNavigation,
   navigationOpen = false,
+  payrollAllowed = false,
 }: HeaderProps) {
   const pathname = usePathname(),
     router = useRouter(),
@@ -44,7 +46,7 @@ export default function Header({
   const menuRef = useRef<HTMLDivElement>(null),
     searchDialog = useRef<HTMLDialogElement>(null),
     input = useRef<HTMLInputElement>(null);
-  const results = findDestinations(query),
+  const results = findDestinations(query, visibleWorkspaceDestinations(payrollAllowed)),
     displayName = userName || userEmail?.split("@")[0] || "Your account";
   const openSearch = () => {
     setQuery("");

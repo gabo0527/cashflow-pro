@@ -5,6 +5,7 @@ export interface WorkspaceDestination {
   description: string;
   icon: string;
   keywords?: string;
+  payrollOwnerOnly?: boolean;
 }
 export const workspaceDestinations: WorkspaceDestination[] = [
   {
@@ -54,6 +55,15 @@ export const workspaceDestinations: WorkspaceDestination[] = [
     description: "People, rate cards, and profitability",
     icon: "team",
     keywords: "employees resources rates",
+  },
+  {
+    href: "/payroll",
+    label: "Payroll",
+    section: "Operations",
+    description: "Run payroll, download paystubs, and review withholdings",
+    icon: "payroll",
+    keywords: "employee tax wages W-2 SINOT",
+    payrollOwnerOnly: true,
   },
   {
     href: "/reports",
@@ -122,4 +132,8 @@ export function findDestinations(
         .includes(w),
     ),
   );
+}
+
+export function visibleWorkspaceDestinations(payrollAllowed: boolean) {
+  return workspaceDestinations.filter(destination => !destination.payrollOwnerOnly || payrollAllowed);
 }

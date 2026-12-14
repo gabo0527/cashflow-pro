@@ -31,6 +31,24 @@ export default function AppShell({ children }: AppShellProps) {
   const [companyId, setCompanyId] = useState<string | null>(null);
   const [companyName, setCompanyName] = useState<string>("");
   const [loading, setLoading] = useState(true);
+  const [payrollAllowed, setPayrollAllowed] = useState(false);
+  const userId = user?.id;
+  useEffect(() => {
+    if (!userId) return;
+    const controller = new AbortController();
+    void supabase.auth.getSession().then(async ({ data }) => {
+      if (!data.session || controller.signal.aborted) return;
+      const response = await fetch("/api/payroll?access", {
+        headers: { Authorization: `Bearer ${data.session.access_token}` },
+        signal: controller.signal,
+        cache: "no-store",
+      });
+      if (!controller.signal.aborted) setPayrollAllowed(response.ok);
+    }).catch(() => {
+      if (!controller.signal.aborted) setPayrollAllowed(false);
+    });
+    return () => controller.abort();
+  }, [userId]);
 
   // UI state
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -233,6 +251,7 @@ export default function AppShell({ children }: AppShellProps) {
         onToggle={handleSidebarToggle}
         companyName={companyName}
         onSignOut={handleSignOut}
+        payrollAllowed={payrollAllowed}
         mobileOpen={mobileOpen}
         onMobileClose={() => setMobileOpen(false)}
       />
@@ -245,6 +264,7 @@ export default function AppShell({ children }: AppShellProps) {
         sidebarCollapsed={sidebarCollapsed}
         onSignOut={handleSignOut}
         onOpenNavigation={() => setMobileOpen(true)}
+        payrollAllowed={payrollAllowed}
         navigationOpen={mobileOpen}
       />
 
