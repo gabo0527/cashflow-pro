@@ -38,8 +38,55 @@
 .documents { padding: 0 0 15px 16px; }
 .review { border-top: 1px solid #d7e2e6; padding-top: 15px; }
 .review > p { margin: 12px 0; }
-.withheld { display: inline-grid; gap: 5px; background: #edf3f4; padding: 12px 16px; border-radius: 8px; margin: 8px 0 15px; }
-.withheld strong { font-size: 25px; }
 .payroll .error, .payroll .notice { padding: 10px 14px; border-radius: 8px; margin-bottom: 14px; }
 .payroll .error { color: #8c2626; background: #fff0f0; }
 .payroll .notice { color: #215946; background: #e8f6ef; }
+
+.payroll .primary { background: #24333b; color: white; border-color: #24333b; }
+.payroll .primary:hover { background: #334954; }
+.historyFilters { display: flex; flex-wrap: wrap; gap: 12px; padding: 14px 0 18px; align-items: end; }
+.historyFilters > label { flex: 1 1 137px; }
+.historyFilters > label:first-child { flex-grow: 1.15; }
+.groupList { display: grid; gap: 10px; margin-top: 7px; }
+.payroll .group { border: 1px solid #d7e2e6; border-radius: 10px; background: #fff; min-width: 0; }
+.payroll .groupHeading { padding: 12px 14px; gap: 7px 14px; background: #f4f7f8; color: #24333b; border-radius: 9px; }
+.groupHeading span { margin-left: auto; color: #50656f; font-size: 12px; font-variant-numeric: tabular-nums; }
+.groupHeading strong { font-size: 14px; }
+.payroll .group[open] > .groupHeading { border-radius: 9px 9px 0 0; }
+.subgroup { margin: 9px 10px 12px; }
+.subgroup + .subgroup { border-top: 1px solid #d7e2e6; padding-top: 12px; }
+.payroll .subgroup h3 { margin: 0; padding: 5px 9px 10px; font-size: 13px; color: #425963; }
+.payroll .historyTable th, .payroll .historyTable td { text-align: left; vertical-align: top; white-space: normal; }
+.payroll .historyTable thead th { background: #f7f9fa; font-size: 12px; line-height: 1.25; }
+.payroll .historyTable td:first-child, .payroll .historyTable th:first-child { min-width: 120px; }
+.payroll .historyTable td:nth-last-child(1) { min-width: 102px; }
+.payroll .historyTable tr:last-child td, .payroll .historyTable tr:last-child th { border-bottom: none; }
+.payroll .historyTable .numeric { text-align: right; white-space: nowrap; }
+.payroll .rowDetails { border: 0; }
+.payroll .rowDetails summary { display: revert; padding: 3px 0; font-size: 12px; color: #435f6c; }
+.rowDetails small { max-width: 29ch; overflow-wrap: anywhere; line-height: 1.45; margin-top: 3px; }
+.badge, .reviewTag { display: inline-block; border-radius: 5px; background: #edf3f4; color: #39515b; padding: 2px 6px; font-size: 11px; font-weight: 700; }
+.reviewTag { background: #fff0d9; color: #844c19; }
+.payroll .reviewLink { margin-bottom: 8px; color: #844c19; border-color: #efd9b9; }
+.fileActions { display: grid; gap: 4px; min-width: max-content; padding-top: 4px; }
+.payroll .fileActions button { min-height: 29px; font-size: 12px; padding: 4px 7px; }
+.payroll .empty { padding: 13px 0; }
+.companyMetrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 130px), 1fr)); gap: 9px; margin: 19px 0 25px; }
+.companyMetrics div { display: flex; flex-direction: column; justify-content: space-between; gap: 8px; padding: 10px 12px; background: #f3f7f8; border: 1px solid #e0e9ec; border-radius: 8px; }
+.companyMetrics div.totalMetric { background: #24333b; color: #fff; border-color: #24333b; }
+.companyMetrics span { font-size: 12px; line-height: 1.25; }
+.companyMetrics strong { font-weight: 700; font-size: clamp(15px, 1.9vw, 22px); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.withholdingTable { margin-top: 10px; }
+.payroll .reconciliation { margin: 12px 0 0; background: #fff7ea; color: #714a18; border-radius: 7px; padding: 9px 11px; }
+.exportPanel { margin-top: 18px; padding: 15px; background: #f6f8f9; border: 1px solid #d7e2e6; border-radius: 10px; }
+.exportOptions { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 12px; margin: 14px 0; }
+.exportOptions fieldset { display: flex; flex-wrap: wrap; align-items: start; gap: 8px 14px; }
+.exportOptions small { flex-basis: 100%; }
+.exportFooter { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+@media (max-width: 680px) {
+  .historyFilters { gap: 8px; }
+  .payroll .historyTable { min-width: 585px; }
+  .payroll .withholdingTable { min-width: 650px; }
+  .companyMetrics div { padding: 8px; }
+  .companyMetrics .totalMetric { grid-column: 1 / -1; }
+}

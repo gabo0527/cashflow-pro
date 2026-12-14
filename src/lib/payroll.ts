@@ -36,6 +36,7 @@ export type PayrollRun = {
   id: string
   kind?: 'payroll' | 'opening'
   source_reference?: string | null
+  finalized_at?: string
   pay_date: string
   period_start: string
   period_end: string
