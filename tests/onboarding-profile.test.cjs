@@ -2,76 +2,105 @@ const test = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const ts = require('typescript')
-const page = fs.readFileSync('src/app/contractor-management/page.tsx','utf8')
 
-// Execute the real route handlers against synthetic in-memory records.
+function load(file, imports) {
+  const js = ts.transpileModule(fs.readFileSync(file,'utf8'), {
+    compilerOptions: { module:ts.ModuleKind.CommonJS, target:ts.ScriptTarget.ES2020 }
+  }).outputText
+  const exports = {}
+  new Function('require','exports',js)(imports,exports)
+  return exports
+}
+const fields = load('src/lib/onboarding-fields.ts',require)
+process.env.FIELD_ENCRYPTION_KEY = Buffer.alloc(32,1).toString('base64')
+
+// Route contract tests with synthetic inputs. The database tests live in onboarding-workflow.sql.
 function fixture() {
-  const state = {team_members:{id:'member'}, profile_audit_log:[], contractor_profile_changes:null}
+  const state = { notices:[], rpc:[], deleted:[] }
   const db = {
-    auth:{getUser: async () => ({data:{user:{email:'admin@example.test'}}})},
-    storage:{from:()=>({
+    storage:{from:bucket=>({
       download:async()=>({data:new Blob(['template'])}),
-      upload:async path=>{state.path=path;return {error:state.uploadError}},
+      upload:async path=>{state.bucket=bucket;state.path=path;return {error:state.uploadError}},
+      remove:async paths=>{state.deleted.push(...paths)},
     })},
-    from(table){
-      let patch
-      return {
-        insert(row){if(table==='profile_audit_log')state[table].push(row);else state[table]={id:'change',...row};return {error:state.auditError}},
-        update(data){patch=data;return this},
-        select(){return this}, eq(){return this},
-        single(){if(patch)Object.assign(state[table],patch);return {data:state[table]}},
-      }
+    async rpc(name,args) {
+      state.rpc.push({name,...args})
+      if(state.rpcError) return {error:{code:'P0002'}}
+      if(name==='review_contractor_onboarding') return {data:args.p_action==='approve'?'approved':'rejected'}
+      const created=state.last!==args.p_fingerprint
+      state.last=args.p_fingerprint
+      return {data:{change_id:'change',created,summary:args.p_payload}}
     },
   }
   const mocks = {
+    ...fields,
     NextResponse:{json:(data,opts)=>({data,status:opts?.status||200})},
-    getSupabaseAdmin:()=>db,readSessionFromCookie:()=>({contractorId:'member'}),
-    isAdminEmail:()=>true,maskValue:()=> 'masked',fillIrsForm:()=>new Uint8Array([1]),
-    decryptField:()=> 'legacy',
+    getSupabaseAdmin:()=>db,currentContractor:()=>state.denied?null:{contractorId:'member',email:'member@example.test'},
+    adminUser:()=>state.denied?null:'admin@example.test',encryptField:()=> 'opaque',
+    fillIrsForm:(_bytes,_form,details)=>{state.form=details;return new Uint8Array([1])},
+    notifySubmission:async(...args)=>{state.notices.push(args);if(state.mailError)throw new Error()},
   }
-  async function call(route,body,auth=true){
-    const file='src/app/api/onboarding/'+route+'/route.ts'
-    const js=ts.transpileModule(fs.readFileSync(file,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}}).outputText
-    const exports={}
-    new Function('require','exports',js)(()=>mocks,exports)
-    return exports.POST({json:async()=>body,headers:{get:()=>auth?'Bearer fake':''}})
+  async function call(route,body){
+    const handler=load('src/app/api/onboarding/'+route+'/route.ts',id=>id==='node:crypto'?require(id):mocks)
+    return handler.POST({json:async()=>body,headers:{get:()=>''}})
   }
   return {call,state}
 }
-for(const [form,key] of [['W-9','w9_url'],['W-8BEN','w8ben_url'],['W-8BEN-E','w8bene_url']]){
-  for(const method of ['ACH','Wire']) test(form+' '+method+' reaches the approved profile',async()=>{
+const signed={tax_id:'synthetic',tax_id_type:'EIN',signature_name:'Example',certified:true,signature_image:'data:image/png;base64,AA=='}
+for(const [status,key] of [['US','w9_url'],['Foreign-Individual','w8ben_url'],['Foreign-Entity','w8bene_url']]){
+  for(const method of ['ACH','Wire']) test(status+' '+method+' routes only relevant encrypted inputs',async()=>{
     const {call,state}=fixture()
-    const bank=method==='ACH'?{routing_number:'test',account_number:'dummy'}:
-      {bank_id_type:'SWIFT',recipient_name:'Example',recipient_account:'test',bank_id:'demo',bank_address_1:'A',recipient_address_1:'B'}
-    const submitted={tax_form_type:form,payment_method:method,...bank}
-    assert.equal((await call('submit',{...submitted,w9_url:'untrusted'})).status,200)
-    assert.equal(state.team_members[key],undefined)
-    assert.ok(state.path.endsWith('_'+form+'.pdf'))
-    assert.equal((await call('review',{changeId:'change',action:'approve'})).status,200)
-    assert.equal(state.contractor_profile_changes.status,'approved')
-    assert.equal(state.team_members[key],state.path)
-    assert.ok(page.includes('profileMember.'+key)||page.includes("field: '"+key+"'"))
-    for(const [k,v] of Object.entries(submitted))assert.equal(state.team_members[k],v)
-    if(method==='Wire'){
-      for(const field of ['recipient_account','bank_id']){
-        const args={field,contractorId:'member'}
-        assert.equal((await call('reveal',args,false)).status,401)
-        assert.equal((await call('reveal',args)).data.value,bank[field])
-        assert.equal(state.profile_audit_log.at(-1).new_value,'masked')
-        assert.ok(page.includes('field="'+field+'"'))
-      }
-    }
+    const input={...signed,residency_status:status,payment_method:method,iban:'obsolete',bank_id:'demo',
+      recipient_account:'wire',routing_number:'route',account_number:'ach',w9_url:'untrusted',__formContext:{city:'Demo City'}}
+    const result=await call('submit',input)
+    assert.equal(result.status,200)
+    assert.equal(state.bucket,'onboarding-private')
+    const payload=state.rpc[0].p_payload
+    assert.equal(state.form.city,'Demo City')
+    assert.equal(payload.city,undefined)
+    assert.equal(payload[key],state.path)
+    assert.equal(payload.iban,undefined)
+    assert.equal(payload.tax_id,'enc:v1:opaque')
+    assert.equal(payload.recipient_account,method==='Wire'?'enc:v1:opaque':undefined)
+    assert.equal(payload.account_number,method==='ACH'?'enc:v1:opaque':undefined)
+    assert.deepEqual(state.notices,[['change','member']])
+    assert.ok(!JSON.stringify(result).includes('opaque'))
   })
 }
-test('failed upload cannot create a pending onboarding even with supplied URL',async()=>{
+test('skip has no invented tax or banking values, partial edits preserve partial status',async()=>{
+  const {call,state}=fixture()
+  const result=await call('submit',{})
+  assert.deepEqual(state.rpc[0].p_payload,{})
+  assert.ok(result.data.missing.includes('Payment method'))
+  await call('submit',{name:'A',__kind:'admin',w9_url:'fake'})
+  assert.equal(state.rpc[1].p_kind,'onboarding')
+  assert.deepEqual(state.rpc[1].p_payload,{name:'A'})
+})
+test('failed upload, invalid classification and unauthorized requests never submit',async()=>{
   const {call,state}=fixture()
   state.uploadError=true
-  assert.equal((await call('submit',{tax_form_type:'W-9',w9_url:'untrusted'})).status,503)
-  assert.equal(state.contractor_profile_changes,null)
+  assert.equal((await call('submit',{...signed,residency_status:'US'})).status,503)
+  assert.equal((await call('submit',{...signed,residency_status:'US',tax_form_type:'W-8BEN'})).status,400)
+  state.denied=true
+  assert.equal((await call('submit',{})).status,401)
+  assert.equal((await call('review',{changeId:'change',action:'approve'})).status,401)
+  assert.equal(state.rpc.length,0)
 })
-test('failed audit withholds the wire account',async()=>{
+test('duplicate retries clean up unused PDF and notify only once',async()=>{
   const {call,state}=fixture()
-  state.auditError=true
-  state.team_members.recipient_account='synthetic'
-  assert.equal((await call('reveal',{contractorId:'member',field:'recipient_account'})).status,500)
+  await call('submit',{...signed,residency_status:'US'})
+  const first=state.path
+  await call('submit',{...signed,residency_status:'US'})
+  assert.equal(state.notices.length,1)
+  assert.notEqual(state.path,first)
+  assert.deepEqual(state.deleted,[state.path])
+})
+test('review sends authenticated actor to atomic RPC and surfaces stale changes',async()=>{
+  const {call,state}=fixture()
+  assert.equal((await call('review',{changeId:'change',action:'approve'})).data.status,'approved')
+  assert.equal(state.rpc[0].p_actor,'admin@example.test')
+  state.rpcError=true
+  assert.equal((await call('review',{changeId:'change',action:'reject'})).status,409)
+  assert.equal((await call('submit',{})).status,503)
+  assert.equal(state.notices.length,0)
 })

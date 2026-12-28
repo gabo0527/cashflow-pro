@@ -17,55 +17,9 @@ import {
   Loader2, X, Calendar, TrendingUp, Check,
   ExternalLink, Tag, Ban, Layers, MessageSquare, Send, Edit2, Trash2,
   User, Phone, MapPin, CreditCard, FileUp, Shield, Save, Upload, AlertCircle, Plus } from 'lucide-react'
-import { createClient } from '@supabase/supabase-js'
+import { supabase } from '@/lib/supabase'
 import OnboardingReview from './OnboardingReview'
-
-const supabase = createClient(
-  'https://jmahfgpbtjeomuepfozf.supabase.co',
-  'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImptYWhmZ3BidGplb211ZXBmb3pmIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjU0OTAxNzcsImV4cCI6MjA4MTA2NjE3N30.3SVDvWCGIYYHV57BpKjpDJVCZLKzuRv8B_VietQDxUQ'
-)
-
-async function onboardingRequest(endpoint: 'reveal' | 'doc-url', body: Record<string, string>) {
-  const { data } = await supabase.auth.getSession()
-  if (!data.session) throw new Error('Sign in required')
-  const response = await fetch('/api/onboarding/' + endpoint, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + data.session.access_token },
-    body: JSON.stringify(body),
-  })
-  if (!response.ok) throw new Error('Request failed')
-  return response.json()
-}
-
-function WireValue({ contractorId, field, label }: {
-  contractorId: string; field: 'bank_id' | 'recipient_account'; label: string
-}) {
-  const [value, setValue] = useState<string | null>(null)
-  const [busy, setBusy] = useState(false)
-  const [failed, setFailed] = useState(false)
-  useEffect(() => {
-    if (value === null) return
-    const timer = setTimeout(() => setValue(null), 30000)
-    return () => clearTimeout(timer)
-  }, [value])
-  const toggle = async () => {
-    if (value !== null) { setValue(null); return }
-    setBusy(true)
-    setFailed(false)
-    try {
-      const result = await onboardingRequest('reveal', { contractorId, field })
-      setValue(result.value || 'Not provided')
-    } catch { setFailed(true) } finally { setBusy(false) }
-  }
-  return <div className="min-w-0">
-    <dt className="text-xs text-gray-500">{label}</dt>
-    <dd className="break-all">{failed ? 'Unable to load' : value ?? '••••••'}
-      <button type="button" disabled={busy} onClick={toggle} className="ml-2 text-xs text-blue-700">
-        {busy ? 'Loading…' : value === null ? 'Show' : 'Hide'}
-      </button>
-    </dd>
-  </div>
-}
+import { AdminData, FollowUp, Sensitive, onboardingRequest } from './ProfileControls'
 
 const THEME = {
   card: 'bg-white border-gray-200',
@@ -102,13 +56,21 @@ interface TeamMember {
   id: string; name: string; email: string
   status?: string; cost_type?:string
   phone?: string; address?: string; city?: string; state?: string; zip?: string; country?: string
-  bank_name?: string; routing_number?: string; account_number?: string; account_type?: string
-  swift_code?: string; iban?: string; bank_address?: string; intermediary_bank?: string
+  bank_name?: string; account_type?: string; onboarding_status?: string
+  entity_name?: string; entity_type?: string; residency_status?: string; tax_id_type?: string
+  ap_contact_name?: string; ap_phone?: string; ap_email?: string
+  bank_address?: string; intermediary_bank?: string
   nda_url?: string; mspa_url?: string; psa_schedule_url?: string; w9_url?: string; w8ben_url?: string; w8bene_url?: string
   payment_method?: string; bank_id_type?: string; recipient_name?: string
   bank_address_1?: string; bank_address_2?: string; bank_address_3?: string
   recipient_address_1?: string; recipient_address_2?: string; recipient_address_3?: string
   nda_expires?: string; mspa_expires?: string; psa_expires?: string
+}
+function taxFormPresent(member: TeamMember) {
+  if (member.residency_status === 'US') return !!member.w9_url
+  if (member.residency_status === 'Foreign-Entity') return !!member.w8bene_url
+  if (member.residency_status === 'Foreign-Individual') return !!member.w8ben_url
+  return !!(member.w9_url || member.w8ben_url || member.w8bene_url)
 }
 interface Client { id: string; name: string }
 interface Project { id: string; name: string; client_id: string }
@@ -462,7 +424,30 @@ export default function ContractorManagement() {
   // Profile drawer
   const [profileMember, setProfileMember] = useState<TeamMember | null>(null)
   const [profileForm, setProfileForm] = useState<Partial<TeamMember>>({})
-  const [showBank, setShowBank] = useState(false)
+  const [queue, setQueue] = useState<AdminData | null>(null)
+  const [queueError, setQueueError] = useState(false)
+  const [secrets, setSecrets] = useState<Record<string, string>>({})
+  const [profileMessage, setProfileMessage] = useState('')
+  const refreshQueue = useCallback(async () => {
+    setQueueError(false)
+    try { setQueue(await onboardingRequest('admin')) }
+    catch { setQueueError(true) }
+  }, [])
+  useEffect(() => {
+    const route = () => { if (window.location.hash === '#onboarding') setActiveTab('contractors') }
+    route()
+    window.addEventListener('hashchange', route)
+    return () => window.removeEventListener('hashchange', route)
+  }, [])
+  useEffect(() => { refreshQueue() }, [refreshQueue, activeTab])
+  const reopenContractors = () => {
+    window.history.replaceState(null, '', '#onboarding')
+    window.location.reload()
+  }
+  const summary = profileMember ? queue?.profiles[profileMember.id] : undefined
+  const needsReview = profileMember && queue?.pending.some(ch => ch.contractor_id === profileMember.id)
+  const closeProfile = () => { setSecrets({}); setProfileMember(null) }
+
   const [docViewUrl, setDocViewUrl] = useState<string | null>(null)
 
   // ============ EXPENSE REPORT REVIEW (5a) ============
@@ -627,7 +612,7 @@ export default function ContractorManagement() {
       const [invRes, expRes, teamRes, clientRes, projRes] = await Promise.all([
         invoiceStore.from('contractor_invoices').select('*, contractor_invoice_lines(*)').order('submitted_at', { ascending: false }),
         supabase.from('contractor_expenses').select('*').order('date', { ascending: false }),
-        supabase.from('team_members').select('id, name, email, status, phone, address, city, state, zip, country, bank_name, routing_number, account_number, account_type, swift_code, iban, bank_address, intermediary_bank, nda_url, mspa_url, psa_schedule_url, w9_url, w8ben_url, w8bene_url, payment_method, bank_id_type, recipient_name, bank_address_1, bank_address_2, bank_address_3, recipient_address_1, recipient_address_2, recipient_address_3, nda_expires, mspa_expires, psa_expires, onboarding_status').order('name'),
+        supabase.from('team_members').select('id, name, email, status, phone, address, city, state, zip, country, bank_name, account_type, entity_name, entity_type, residency_status, tax_id_type, ap_contact_name, ap_phone, ap_email, bank_address, intermediary_bank, nda_url, mspa_url, psa_schedule_url, w9_url, w8ben_url, w8bene_url, payment_method, bank_id_type, recipient_name, bank_address_1, bank_address_2, bank_address_3, recipient_address_1, recipient_address_2, recipient_address_3, nda_expires, mspa_expires, psa_expires, onboarding_status').order('name'),
         supabase.from('clients').select('id, name'),
         supabase.from('projects').select('id, name, client_id'),
       ])
@@ -1019,7 +1004,8 @@ export default function ContractorManagement() {
 
   // ============ PROFILE HANDLERS ============
   const openProfile = (member: TeamMember) => {
-    setShowBank(false)
+    setSecrets({})
+    setProfileMessage('')
     setProfileMember(member)
     setProfileForm({ ...member })
   }
@@ -1089,53 +1075,81 @@ export default function ContractorManagement() {
   }
 
   const saveProfile = async () => {
-    if (!profileMember) return
-    setProfileSaving(true)
-    const updates: Partial<TeamMember> = {
-      phone: profileForm.phone || null,
-      address: profileForm.address || null,
-      city: profileForm.city || null,
-      state: profileForm.state || null,
-      zip: profileForm.zip || null,
-      country: profileForm.country || null,
-      ...(profileMember.payment_method === 'Wire' && (profileMember.bank_id_type || profileMember.recipient_name) ? {} : {
-        bank_name: profileForm.bank_name || null,
-        routing_number: profileForm.routing_number || null,
-        account_number: profileForm.account_number || null,
-        account_type: profileForm.account_type || null,
-        swift_code: profileForm.swift_code || null,
-        iban: profileForm.iban || null,
-        bank_address: profileForm.bank_address || null,
-        intermediary_bank: profileForm.intermediary_bank || null,
-      }),
-      nda_expires: profileForm.nda_expires || null,
-      mspa_expires: profileForm.mspa_expires || null,
-      psa_expires: profileForm.psa_expires || null,
-    } as any
-    const { error } = await supabase.from('team_members').update(updates).eq('id', profileMember.id)
-    if (!error) {
-      setTeamMembers(prev => prev.map(m => m.id === profileMember.id ? { ...m, ...updates } : m))
-      setProfileMember(prev => prev ? { ...prev, ...updates } : prev)
+    if (!profileMember || needsReview) return
+    const fields: Record<string,string> = {}
+    const wire = profileForm.payment_method === 'Wire'
+    const allowed = [
+      'phone', 'address', 'city', 'state', 'zip', 'country', 'nda_expires', 'mspa_expires', 'psa_expires',
+      'entity_name', 'entity_type', 'residency_status', 'tax_id_type', 'ap_contact_name', 'ap_email', 'ap_phone',
+      'payment_method', 'bank_name',
+      ...(wire ? ['bank_id_type','recipient_name','recipient_address_1','recipient_address_2','recipient_address_3',
+        'bank_address_1','bank_address_2','bank_address_3'] : ['account_type']),
+    ] as (keyof TeamMember)[]
+    for (const key of allowed) {
+      const value = String(profileForm[key] ?? '').trim()
+      if (value && value !== profileMember[key]) fields[key] = value
     }
-    setProfileSaving(false)
+    const visible = ['tax_id', ...(wire ? ['bank_id','recipient_account'] : ['routing_number','account_number'])]
+    const replacements = Object.fromEntries(visible.filter(k => secrets[k]?.trim()).map(k => [k, secrets[k].trim()]))
+    if (!Object.keys(fields).length && !Object.keys(replacements).length) {
+      setProfileMessage('No changes. Empty fields keep saved values.')
+      return
+    }
+    setProfileSaving(true)
+    try {
+      await onboardingRequest('admin', { contractorId: profileMember.id, fields: { ...fields, ...replacements } })
+      setTeamMembers(prev => prev.map(m => m.id === profileMember.id ? { ...m, ...fields } : m))
+      setProfileMember(prev => prev?.id === profileMember.id ? { ...prev, ...fields } : prev)
+      setProfileForm({ ...profileMember, ...fields })
+      setSecrets({})
+      setProfileMessage('Profile saved.')
+      await refreshQueue()
+    } catch (e) { setProfileMessage(e instanceof Error ? e.message : 'Unable to save profile.') }
+    finally { setProfileSaving(false) }
   }
 
-  const uploadProfileDoc = async (file: File, field: 'nda_url' | 'mspa_url' | 'psa_schedule_url' | 'w9_url') => {
-    if (!profileMember) return
+  const uploadProfileDoc = async (file: File, field: string) => {
+    if (!profileMember || needsReview) return
     setProfileUploading(field)
-    const ext = file.name.split('.').pop() || 'pdf'
-    const path = `contracts/${profileMember.id}/${field}_${Date.now()}.${ext}`
-    const { data, error } = await supabase.storage.from('contractor-uploads').upload(path, file, { contentType: file.type, upsert: true })
-    if (!error && data) {
-      const { error: dbErr } = await supabase.from('team_members').update({ [field]: data.path }).eq('id', profileMember.id)
-      if (!dbErr) {
-        setTeamMembers(prev => prev.map(m => m.id === profileMember.id ? { ...m, [field]: data.path } : m))
-        setProfileMember(prev => prev ? { ...prev, [field]: data.path } : prev)
-        setProfileForm(prev => ({ ...prev, [field]: data.path }))
+    const body = new FormData()
+    body.set('contractorId', profileMember.id)
+    body.set('file', file)
+    body.set('field', field)
+    try {
+      const {path} = await onboardingRequest('document', body)
+      if (field !== 'other' && path) {
+        setTeamMembers(prev => prev.map(m => m.id === profileMember.id ? { ...m, [field]: path } : m))
+        setProfileMember(prev => prev?.id === profileMember.id ? { ...prev, [field]: path } : prev)
+        setProfileForm(prev => ({ ...prev, [field]: path }))
       }
-    }
-    setProfileUploading(null)
+      setProfileMessage('Document uploaded.')
+      await refreshQueue()
+    } catch (e) { setProfileMessage(e instanceof Error ? e.message : 'Unable to upload document.') }
+    finally { setProfileUploading(null) }
   }
+
+  const editable = (key: keyof TeamMember, label: string, options?: string[]) => {
+    const style = 'w-full mt-1 px-3 py-2 bg-gray-50 border border-gray-200 rounded-lg text-sm text-gray-900'
+    const update = (value: string) => {
+      if (key === 'payment_method') setSecrets(prev => ({tax_id:prev.tax_id || ''}))
+      setProfileForm(prev => ({ ...prev, [key]: value }))
+      setProfileMessage('')
+    }
+    return <label className="block text-xs text-gray-600">{label}
+      {options ? <select className={style} value={profileForm[key] || ''} onChange={e => update(e.target.value)}>
+        <option value="">Select…</option>
+        {options.map(opt => <option key={opt} value={opt}>{opt}</option>)}
+      </select> : <input className={style} value={profileForm[key] || ''} onChange={e => update(e.target.value)} />}
+    </label>
+  }
+
+  const replacement = (field: string, label:string) => (
+    <label className="block text-xs text-gray-600">{label}
+      <input type="password" autoComplete="new-password" value={secrets[field] || ''} placeholder="Leave blank to keep"
+        className="w-full mt-1 px-3 py-2 bg-gray-50 border border-gray-200 rounded-lg text-sm text-gray-900"
+        onChange={e => { setSecrets(prev => ({...prev, [field]: e.target.value})); setProfileMessage('') }} />
+    </label>
+  )
 
   const openProfileDoc = async (path: string) => {
     try {
@@ -1327,7 +1341,7 @@ export default function ContractorManagement() {
         {[
           { id: 'invoices' as const, label: 'AP Invoices', icon: FileText, count: invMetrics.pendingCount },
           { id: 'expenses' as const, label: 'Expenses', icon: Receipt, count: expMetrics.pendingCount },
-          { id: 'contractors' as const, label: 'Contractors', icon: User, count: 0 },
+          { id: 'contractors' as const, label: 'Contractors', icon: User, count: queue?.pending.length || 0 },
         ].map(tab => (
           <button key={tab.id} onClick={() => { setActiveTab(tab.id); clearFilters() }}
             className={`flex items-center gap-2 px-4 py-2.5 text-sm font-medium vBtn border-b-2 -mb-px transition-all duration-300 ${
@@ -1886,12 +1900,13 @@ export default function ContractorManagement() {
       {/* ===================== CONTRACTORS ===================== */}
       {activeTab === 'contractors' && (
         <div className="space-y-4">
-          <OnboardingReview teamMembers={teamMembers} onChanged={() => window.location.reload()} />
+          {queueError ? <p role="alert">Could not refresh onboarding. <button onClick={refreshQueue} className="text-blue-700">Retry</button></p>
+            : <OnboardingReview teamMembers={teamMembers} queue={queue} refresh={refreshQueue} onChanged={reopenContractors} />}
           <div className="flex items-center gap-2 flex-wrap">
             {([['all', 'All'], ['needs_tax', 'Needs tax form'], ['needs_profile', 'Needs profile'], ['complete', 'Complete']] as const).map(([key, label]) => {
               const count = teamMembers.filter(m => {
-                const hp = !!(m.phone || m.address || m.bank_name || m.nda_url)
-                const ht = !!(m.w9_url || (m as any).w8ben_url || (m as any).w8bene_url)
+                const hp = !queue?.profiles[m.id]?.pending && queue?.profiles[m.id]?.missing.length === 0
+                const ht = taxFormPresent(m)
                 if (key === 'needs_tax') return !ht
                 if (key === 'needs_profile') return !hp
                 if (key === 'complete') return hp && ht
@@ -1908,8 +1923,8 @@ export default function ContractorManagement() {
           </div>
           <div className="grid grid-cols-1 gap-3">
             {[...teamMembers].filter(m => {
-              const hp = !!(m.phone || m.address || m.bank_name || m.nda_url)
-              const ht = !!(m.w9_url || (m as any).w8ben_url || (m as any).w8bene_url)
+              const hp = !queue?.profiles[m.id]?.pending && queue?.profiles[m.id]?.missing.length === 0
+              const ht = taxFormPresent(m)
               if (contractorFilter === 'needs_tax') return !ht
               if (contractorFilter === 'needs_profile') return !hp
               if (contractorFilter === 'complete') return hp && ht
@@ -1920,8 +1935,8 @@ export default function ContractorManagement() {
               if (aActive !== bActive) return aActive - bActive
               return a.name.localeCompare(b.name)
             }).map(m => {
-              const hasProfile = !!(m.phone || m.address || m.bank_name || m.nda_url)
-              const hasTaxForm = !!(m.w9_url || (m as any).w8ben_url || (m as any).w8bene_url)
+              const hasProfile = !queue?.profiles[m.id]?.pending && queue?.profiles[m.id]?.missing.length === 0
+              const hasTaxForm = taxFormPresent(m)
               const docsExpiring = [
                 m.nda_expires && new Date(m.nda_expires) < new Date(Date.now() + 30 * 86400000) ? 'NDA' : null,
                 m.mspa_expires && new Date(m.mspa_expires) < new Date(Date.now() + 30 * 86400000) ? 'MSPA' : null,
@@ -1948,7 +1963,7 @@ export default function ContractorManagement() {
                       {hasTaxForm ? 'Tax form on file' : 'Needs tax form'}
                     </span>
                     <span className={`text-[11px] font-medium px-2 py-0.5 rounded-full border ${m.status === 'inactive' ? 'bg-gray-100 text-gray-500 border-gray-300' : (hasProfile ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-gray-50 text-gray-400 border-gray-200')}`}>
-                      {m.status === 'inactive' ? 'Inactive' : (hasProfile ? 'Profile complete' : 'Profile incomplete')}
+                      {m.status === 'inactive' ? 'Inactive' : (queue?.profiles[m.id]?.pending ? 'Submitted' : queue?.profiles[m.id] ? (hasProfile ? 'Profile complete' : 'Profile incomplete') : 'Status unavailable')}
                     </span>
                     <button onClick={() => openProfile(m)}
                       className="px-3 py-1.5 bg-gray-900 text-white text-xs font-medium rounded-lg hover:bg-gray-800 transition-colors flex items-center gap-1.5">
@@ -2062,7 +2077,7 @@ export default function ContractorManagement() {
 
       {/* ===================== PROFILE DRAWER ===================== */}
       {profileMember && (
-        <div className="fixed inset-0 z-50 flex justify-end bg-black/30 backdrop-blur-sm" onClick={() => setProfileMember(null)}>
+        <div className="fixed inset-0 z-50 flex justify-end bg-black/30 backdrop-blur-sm" onClick={() => { if (!profileSaving && !profileUploading) closeProfile() }}>
           <div className="relative bg-white w-full max-w-2xl h-full overflow-y-auto shadow-2xl border-l border-gray-200 flex flex-col" onClick={e => e.stopPropagation()}>
             {/* Header */}
             <div className="flex items-center justify-between px-6 py-4 border-b border-gray-200 bg-white sticky top-0 z-10">
@@ -2076,15 +2091,19 @@ export default function ContractorManagement() {
                 </div>
               </div>
               <div className="flex items-center gap-2">
-                <button onClick={saveProfile} disabled={profileSaving}
+                <span role="status" className="max-w-40 text-xs text-slate-600">{profileMessage}</span>
+                <button onClick={saveProfile} disabled={profileSaving || !!profileUploading || !!needsReview || !summary || queueError}
                   className="px-4 py-2 bg-gray-900 text-white text-xs font-semibold rounded-lg hover:bg-gray-800 disabled:opacity-50 flex items-center gap-1.5">
                   {profileSaving ? <Loader2 size={12} className="animate-spin" /> : <Save size={12} />} Save
                 </button>
-                <button onClick={() => setProfileMember(null)} className="p-1.5 rounded-lg hover:bg-gray-100 text-gray-400"><X size={16} /></button>
+                <button onClick={() => { if (!profileSaving && !profileUploading) closeProfile() }} className="p-1.5 rounded-lg hover:bg-gray-100 text-gray-400"><X size={16} /></button>
               </div>
             </div>
 
             <div className="flex-1 p-6 space-y-6">
+              {needsReview && <p className="text-xs text-amber-800">Finish the submitted changes first to edit this profile.</p>}
+              <FollowUp key={profileMember.id} contractorId={profileMember.id} summary={summary} refresh={refreshQueue} />
+              <p className="text-xs text-gray-600">Leave fields blank to keep existing values. Uploads save immediately.</p>
               {/* Personal Info */}
               <section>
                 <div className="flex items-center gap-2 mb-4">
@@ -2133,95 +2152,56 @@ export default function ContractorManagement() {
                 </div>
               </section>
 
-              {profileMember.payment_method === 'Wire' && (profileMember.bank_id_type || profileMember.recipient_name) ? (
-                <section key={profileMember.id}>
-                  <h3 className="mb-4 text-xs font-bold uppercase tracking-wide text-gray-500">Banking — Wire / International</h3>
-                  <dl className="grid grid-cols-2 gap-4 text-sm text-gray-900">
-                    <div><dt className="text-xs text-gray-500">Bank</dt><dd>{profileMember.bank_name || '—'}</dd></div>
-                    <div><dt className="text-xs text-gray-500">Recipient</dt><dd>{profileMember.recipient_name || '—'}</dd></div>
-                    <WireValue contractorId={profileMember.id} field="bank_id" label={'Bank ID · ' + (profileMember.bank_id_type || 'Wire')} />
-                    <WireValue contractorId={profileMember.id} field="recipient_account" label="Recipient account / IBAN" />
-                    <div><dt className="text-xs text-gray-500">Bank address</dt>
-                      <dd>{[profileMember.bank_address_1, profileMember.bank_address_2, profileMember.bank_address_3].filter(Boolean).join(', ') || '—'}</dd></div>
-                    <div><dt className="text-xs text-gray-500">Recipient address</dt>
-                      <dd>{[profileMember.recipient_address_1, profileMember.recipient_address_2, profileMember.recipient_address_3].filter(Boolean).join(', ') || '—'}</dd></div>
-                  </dl>
-                  <p className="mt-3 text-xs text-gray-500">Read-only onboarding details. Reveals are logged and hidden after 30 seconds.</p>
-                </section>
-              ) : <>
-              {/* Banking — ACH */}
-              <section>
-                <div className="flex items-center gap-2 mb-4">
-                  <CreditCard size={13} className="text-gray-400" />
-                  <h3 className="text-[10px] font-bold uppercase tracking-widest text-gray-400">Banking — ACH (Domestic)</h3>
-                  <button type="button" onClick={() => setShowBank(v => !v)} className="ml-auto text-[11px] font-medium text-blue-600 hover:underline">{showBank ? 'Hide' : 'Show'}</button>
-                </div>
+              <section key={profileMember.id} className="space-y-3">
+                <h3 className="text-xs font-bold uppercase tracking-wide text-gray-500">Entity and tax details</h3>
                 <div className="grid grid-cols-2 gap-3">
-                  <div className="col-span-2">
-                    <label className="block text-[10px] font-semibold uppercase tracking-wide text-gray-400 mb-1">Bank Name</label>
-                    <input value={profileForm.bank_name || ''} onChange={e => setProfileForm(p => ({ ...p, bank_name: e.target.value }))}
-                      placeholder="Chase Bank"
-                      className="w-full px-3 py-2 bg-gray-50 border border-gray-200 rounded-lg text-sm text-gray-900 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-400" />
-                  </div>
-                  <div>
-                    <label className="block text-[10px] font-semibold uppercase tracking-wide text-gray-400 mb-1">Routing Number</label>
-                    <input type={showBank ? 'text' : 'password'} value={profileForm.routing_number || ''} onChange={e => setProfileForm(p => ({ ...p, routing_number: e.target.value }))}
-                      placeholder="021000021"
-                      className="w-full px-3 py-2 bg-gray-50 border border-gray-200 rounded-lg text-sm text-gray-900 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-400" />
-                  </div>
-                  <div>
-                    <label className="block text-[10px] font-semibold uppercase tracking-wide text-gray-400 mb-1">Account Number</label>
-                    <input type={showBank ? 'text' : 'password'} value={profileForm.account_number || ''} onChange={e => setProfileForm(p => ({ ...p, account_number: e.target.value }))}
-                      placeholder="000123456789"
-                      className="w-full px-3 py-2 bg-gray-50 border border-gray-200 rounded-lg text-sm text-gray-900 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-400" />
-                  </div>
-                  <div>
-                    <label className="block text-[10px] font-semibold uppercase tracking-wide text-gray-400 mb-1">Account Type</label>
-                    <select value={profileForm.account_type || ''} onChange={e => setProfileForm(p => ({ ...p, account_type: e.target.value }))}
-                      className="w-full px-3 py-2 bg-gray-50 border border-gray-200 rounded-lg text-sm text-gray-900 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-400">
-                      <option value="">Select type</option>
-                      <option value="checking">Checking</option>
-                      <option value="savings">Savings</option>
-                    </select>
-                  </div>
+                  {editable('entity_name','Entity name')}
+                  {editable('entity_type','Entity type',['LLC','Sole Proprietor','Individual','Foreign Entity'])}
+                  {editable('ap_contact_name','AP contact')}
+                  {editable('ap_email','AP email')}
+                  {editable('ap_phone','AP phone')}
+                  {editable('residency_status','U.S. tax status',['US','Foreign-Individual','Foreign-Entity'])}
+                  {editable('tax_id_type','Tax ID type',['EIN','SSN','ITIN','VAT','Foreign'])}
+                  <Sensitive contractorId={profileMember.id} field="tax_id" />
+                  {replacement('tax_id','New tax ID')}
                 </div>
-              </section>
-
-              {/* Banking — Wire / International */}
-              <section>
-                <div className="flex items-center gap-2 mb-4">
-                  <CreditCard size={13} className="text-blue-400" />
-                  <h3 className="text-[10px] font-bold uppercase tracking-widest text-gray-400">Banking — Wire / International</h3>
-                </div>
+                <h3 className="pt-3 text-xs font-bold uppercase tracking-wide text-gray-500">Payment information</h3>
+                <p className="text-xs text-gray-500">{summary?.hasAccount ? 'Account on file.' : 'No account confirmed.'} Reveals are logged and hidden after 30 seconds.</p>
                 <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-[10px] font-semibold uppercase tracking-wide text-gray-400 mb-1">SWIFT / BIC Code</label>
-                    <input type={showBank ? 'text' : 'password'} value={profileForm.swift_code || ''} onChange={e => setProfileForm(p => ({ ...p, swift_code: e.target.value }))}
-                      placeholder="CHASUS33"
-                      className="w-full px-3 py-2 bg-gray-50 border border-gray-200 rounded-lg text-sm text-gray-900 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-400" />
-                  </div>
-                  <div>
-                    <label className="block text-[10px] font-semibold uppercase tracking-wide text-gray-400 mb-1">IBAN</label>
-                    <input type={showBank ? 'text' : 'password'} value={profileForm.iban || ''} onChange={e => setProfileForm(p => ({ ...p, iban: e.target.value }))}
-                      placeholder="GB29 NWBK 6016 1331 9268 19"
-                      className="w-full px-3 py-2 bg-gray-50 border border-gray-200 rounded-lg text-sm text-gray-900 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-400" />
-                  </div>
-                  <div className="col-span-2">
-                    <label className="block text-[10px] font-semibold uppercase tracking-wide text-gray-400 mb-1">Bank Address</label>
-                    <input value={profileForm.bank_address || ''} onChange={e => setProfileForm(p => ({ ...p, bank_address: e.target.value }))}
-                      placeholder="270 Park Ave, New York, NY 10017"
-                      className="w-full px-3 py-2 bg-gray-50 border border-gray-200 rounded-lg text-sm text-gray-900 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-400" />
-                  </div>
-                  <div className="col-span-2">
-                    <label className="block text-[10px] font-semibold uppercase tracking-wide text-gray-400 mb-1">Intermediary Bank (if applicable)</label>
-                    <input value={profileForm.intermediary_bank || ''} onChange={e => setProfileForm(p => ({ ...p, intermediary_bank: e.target.value }))}
-                      placeholder="Bank of America, SWIFT: BOFAUS3N"
-                      className="w-full px-3 py-2 bg-gray-50 border border-gray-200 rounded-lg text-sm text-gray-900 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-400" />
-                  </div>
+                  {editable('payment_method','Payment method',['ACH','Wire'])}
+                  {editable('bank_name','Bank name')}
+                  {profileForm.payment_method === 'Wire' ? <React.Fragment key="wire">
+                    {editable('bank_id_type','Bank ID type',['SWIFT','IBAN','ABA','CLABE','Sort Code','Other'])}
+                    {editable('recipient_name','Recipient name')}
+                    <Sensitive contractorId={profileMember.id} field="bank_id" />
+                    <Sensitive contractorId={profileMember.id} field="recipient_account" />
+                    {replacement('bank_id','New bank ID')}
+                    {replacement('recipient_account','New recipient account / IBAN')}
+                    {[1,2,3].map(n => <React.Fragment key={n}>
+                      {editable(('bank_address_'+n) as keyof TeamMember,'Bank address '+n)}
+                      {editable(('recipient_address_'+n) as keyof TeamMember,'Recipient address '+n)}
+                    </React.Fragment>)}
+                  </React.Fragment> : profileForm.payment_method === 'ACH' ? <React.Fragment key="ach">
+                    {editable('account_type','Account type',['Checking','Savings'])}<span />
+                    <Sensitive contractorId={profileMember.id} field="routing_number" />
+                    <Sensitive contractorId={profileMember.id} field="account_number" />
+                    {replacement('routing_number','New routing number')}
+                    {replacement('account_number','New account number')}
+                  </React.Fragment> : null}
                 </div>
+                <details className="text-xs text-gray-600">
+                  <summary className="cursor-pointer">Earlier banking fields</summary>
+                  <div className="mt-3 grid grid-cols-2 gap-3">
+                    <Sensitive contractorId={profileMember.id} field="swift_code" />
+                    <Sensitive contractorId={profileMember.id} field="iban" />
+                    <Sensitive contractorId={profileMember.id} field="clabe" />
+                    {!profileMember.payment_method && <>
+                      <Sensitive contractorId={profileMember.id} field="routing_number" />
+                      <Sensitive contractorId={profileMember.id} field="account_number" />
+                    </>}
+                  </div>
+                </details>
               </section>
-
-              </>}
               {/* Legal Documents */}
               <section>
                 <div className="flex items-center gap-2 mb-4">
@@ -2229,21 +2209,20 @@ export default function ContractorManagement() {
                   <h3 className="text-[10px] font-bold uppercase tracking-widest text-gray-400">Legal Documents</h3>
                 </div>
                 <div className="space-y-4">
-                  {([['W-8BEN', profileMember.w8ben_url], ['W-8BEN-E', profileMember.w8bene_url]] as const).map(([label, path]) =>
-                    path && <div key={label} className="flex items-center justify-between rounded-lg border border-gray-200 bg-gray-50 p-4">
-                      <span className="text-sm font-medium text-gray-900">{label}</span>
-                      <button type="button" onClick={() => openProfileDoc(path)} className="flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-medium text-blue-700">
-                        <Eye size={12} /> View
-                      </button>
-                    </div>
-                  )}
+                  {summary?.documents.map(({label,path}) => <div key={path} className="flex justify-between gap-2 text-sm">
+                    <span className="break-all">{label}</span>
+                    <button onClick={() => openProfileDoc(path)} className="text-blue-700">View</button>
+                  </div>)}
                   {([
                     { field: 'nda_url' as const, label: 'NDA', expiresField: 'nda_expires' as const },
                     { field: 'mspa_url' as const, label: 'MSPA', expiresField: 'mspa_expires' as const },
                     { field: 'psa_schedule_url' as const, label: 'PSA / Schedule', expiresField: 'psa_expires' as const },
+                    { field: 'w8ben_url' as const, label: 'W-8BEN', expiresField: null },
+                    { field: 'w8bene_url' as const, label: 'W-8BEN-E', expiresField: null },
+                    { field: 'other' as const, label: 'Additional PDF', expiresField: null },
                     { field: 'w9_url' as const, label: 'W-9', expiresField: null },
                   ] as const).map(({ field, label, expiresField }) => {
-                    const url = profileMember[field]
+                    const url = field === 'other' ? undefined : profileMember[field]
                     const isUploading = profileUploading === field
                     return (
                       <div key={field} className="flex items-center justify-between p-4 bg-gray-50 border border-gray-200 rounded-lg">
@@ -2273,8 +2252,8 @@ export default function ContractorManagement() {
                           <label className="px-3 py-1.5 text-xs font-medium text-gray-600 bg-white border border-gray-200 rounded-lg hover:bg-gray-50 cursor-pointer flex items-center gap-1.5">
                             {isUploading ? <Loader2 size={12} className="animate-spin" /> : <Upload size={12} />}
                             {url ? 'Replace' : 'Upload'}
-                            <input type="file" accept=".pdf,image/*" className="hidden" disabled={isUploading}
-                              onChange={e => { if (e.target.files?.[0]) uploadProfileDoc(e.target.files[0], field) }} />
+                            <input type="file" accept=".pdf,application/pdf" className="hidden" disabled={!!profileUploading || profileSaving || !!needsReview || queueError || !summary}
+                              onChange={e => { if (e.target.files?.[0]) uploadProfileDoc(e.target.files[0], field); e.target.value = '' }} />
                           </label>
                         </div>
                       </div>

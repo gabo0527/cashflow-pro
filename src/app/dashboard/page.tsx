@@ -192,9 +192,9 @@ export default function DashboardPage() {
     }))
     if (pendingProfileChanges > 0) items.push({
       color: BLUEPRINT.emerald,
-      title: `${pendingProfileChanges} onboarding change${pendingProfileChanges > 1 ? 's' : ''} pending approval`,
-      detail: 'Contractor profile / document updates awaiting review',
-      href: '/contractor-management', cta: 'Review',
+      title: `${pendingProfileChanges} onboarding change${pendingProfileChanges > 1 ? 's' : ''} ready to finish`,
+      detail: 'Review submissions and any missing details',
+      href: '/contractor-management#onboarding', cta: 'Review',
     })
     return items
   }, [renewals, missingEnd, missingThisWeek, pendingExpenses, pendingProfileChanges])

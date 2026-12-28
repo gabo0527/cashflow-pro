@@ -8,7 +8,7 @@
 import { useState, useRef, useEffect } from 'react'
 import { Loader2, ArrowRight, ArrowLeft, Check, FileText } from 'lucide-react'
 
-type Props = { member: any; onDone: () => void }
+type Props = { member: any; editing?: boolean; onDone: (skippedOffline?: boolean) => void }
 
 const FORMS: Record<string, [string, string]> = {
   'US': ['W-9', 'U.S. person / entity'],
@@ -46,20 +46,21 @@ function SignaturePad({ onChange }: { onChange: (dataUrl: string) => void }) {
 
 function Field({ label, value, onChange, type = 'text', hint, full }: { label: string; value: string; onChange: (v: string) => void; type?: string; hint?: string; full?: boolean }) {
   return (
-    <div className={full ? 'col-span-2 flex flex-col' : 'flex flex-col'}>
+    <div className={full ? 'sm:col-span-2 flex min-w-0 flex-col' : 'flex min-w-0 flex-col'}>
       <span className="text-[10px] font-semibold uppercase tracking-[0.05em] text-gray-400 mb-1.5">{label}</span>
-      <input type={type} value={value} onChange={e => onChange(e.target.value)}
-        className="border border-gray-200 rounded-lg px-3 py-2 text-[13px] bg-gray-50 focus:outline-none focus:border-blue-500 focus:bg-white transition-colors" />
+      <input aria-label={label} type={type} value={value} onChange={e => onChange(e.target.value)}
+        className="min-w-0 w-full border border-gray-200 rounded-lg px-3 py-2 text-[13px] bg-gray-50 focus:outline-none focus:border-blue-500 focus:bg-white transition-colors" />
       {hint && <span className="text-[11px] text-gray-400 mt-1">{hint}</span>}
     </div>
   )
 }
 function Select({ label, value, onChange, options, hint, full }: { label: string; value: string; onChange: (v: string) => void; options: string[][]; hint?: string; full?: boolean }) {
   return (
-    <div className={full ? 'col-span-2 flex flex-col' : 'flex flex-col'}>
+    <div className={full ? 'sm:col-span-2 flex min-w-0 flex-col' : 'flex min-w-0 flex-col'}>
       <span className="text-[10px] font-semibold uppercase tracking-[0.05em] text-gray-400 mb-1.5">{label}</span>
-      <select value={value} onChange={e => onChange(e.target.value)}
-        className="border border-gray-200 rounded-lg px-3 py-2 text-[13px] bg-gray-50 focus:outline-none focus:border-blue-500 focus:bg-white transition-colors cursor-pointer">
+      <select aria-label={label} value={value} onChange={e => onChange(e.target.value)}
+        className="min-w-0 w-full border border-gray-200 rounded-lg px-3 py-2 text-[13px] bg-gray-50 focus:outline-none focus:border-blue-500 focus:bg-white transition-colors cursor-pointer">
+        <option value="">Select…</option>
         {options.map(([val, lbl]) => <option key={val} value={val}>{lbl}</option>)}
       </select>
       {hint && <span className="text-[11px] text-gray-400 mt-1">{hint}</span>}
@@ -67,30 +68,29 @@ function Select({ label, value, onChange, options, hint, full }: { label: string
   )
 }
 
-export default function OnboardingWizard({ member, onDone }: Props) {
+export default function OnboardingWizard({ member, editing = false, onDone }: Props) {
   const [step, setStep] = useState(1)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [cert, setCert] = useState(false)
+  const [missing, setMissing] = useState<string[]>([])
   const [f, setF] = useState<Record<string, string>>({
-    name: member?.name || '',
-    entity_name: member?.entity_name || '',
-    entity_type: 'LLC',
-    residency_status: 'US',
-    address: member?.address || '',
-    city: member?.city || '', state: member?.state || '', zip: member?.zip || '', country: member?.country || '',
-    ap_contact_name: member?.name || '',
-    ap_email: member?.email || '',
-    ap_phone: '',
-    payment_method: 'ACH',
-    bank_name: '', account_type: 'Checking', routing_number: '', account_number: '',
-    bank_id_type: 'SWIFT', bank_id: '', bank_address_1: '', bank_address_2: '', bank_address_3: '',
+    name: member?.name || '', entity_name: member?.entity_name || '', entity_type: member?.entity_type || '', residency_status: '',
+    address: member?.address || '', city: member?.city || '', state: member?.state || '', zip: member?.zip || '', country: member?.country || '',
+    ap_contact_name: member?.ap_contact_name || '', ap_email: member?.ap_email || '', ap_phone: member?.ap_phone || '', payment_method: '',
+    bank_name: '', account_type: '', routing_number: '', account_number: '',
+    bank_id_type: '', bank_id: '', bank_address_1: '', bank_address_2: '', bank_address_3: '',
     recipient_name: '', recipient_account: '', recipient_address_1: '', recipient_address_2: '', recipient_address_3: '',
-    tax_id: '', tax_id_type: 'EIN',
-    signature_name: member?.name || '', signature_image: '',
+    tax_id: '', tax_id_type: '', signature_name: '',
   })
-  const set = (k: string, v: string) => setF(prev => ({ ...prev, [k]: v }))
-  const form = FORMS[f.residency_status] || FORMS['US']
+  const dirty = useRef(new Set<string>())
+  const changed = dirty.current.size > 0
+  const set = (k: string, v: string) => {
+    dirty.current.add(k)
+    setCert(false)
+    setF(prev => ({ ...prev, [k]: v, ...(k === 'payment_method' ? { bank_name: '' } : {}), ...(k === 'residency_status' ? { tax_id: '', tax_id_type: '', signature_name: '' } : {}) }))
+  }
+  const form = FORMS[f.residency_status]
 
   const [sigStyle, setSigStyle] = useState('Dancing Script')
   useEffect(() => {
@@ -110,17 +110,41 @@ export default function OnboardingWizard({ member, onDone }: Props) {
     } catch { return '' }
   }
 
-  const submit = async () => {
+  const submit = async (mode: 'skip' | 'partial' | 'sign') => {
+    if (submitting) return
     setSubmitting(true); setError(null)
     try {
-      const signature_image = await genSignature(f.signature_name, sigStyle)
-      const payload: any = { ...f, tax_form_type: form[0], signature_image, signed_at: new Date().toISOString(), certified: 'true', __kind: 'onboarding' }
+      const payload: Record<string, string | Record<string, string>> = {}
+      if (mode !== 'skip') {
+        const ach = ['routing_number', 'account_number', 'account_type']
+        for (const [key, value] of Object.entries(f)) {
+          if (!value.trim() || key === 'signature_name' || (editing && !dirty.current.has(key))) continue
+          if (ach.includes(key) && f.payment_method !== 'ACH') continue
+          if (/^(recipient_|bank_id|bank_address)/.test(key) && f.payment_method !== 'Wire') continue
+          if (key === 'bank_name' && !f.payment_method) continue
+          if (key.startsWith('tax_') && mode !== 'sign') continue
+          payload[key] = value.trim()
+        }
+        payload.__kind = editing ? 'edit' : 'onboarding'
+        if (mode === 'sign') {
+          if (!form || !cert || !f.signature_name.trim()) throw new Error('Confirm your tax status and signature.')
+          const context = ['name', 'entity_name', 'entity_type', 'address', 'city', 'state', 'zip', 'country']
+          payload.__formContext = Object.fromEntries(context.filter(key => f[key].trim() && !dirty.current.has(key)).map(key => [key, f[key].trim()]))
+          const signature_image = await genSignature(f.signature_name.trim(), sigStyle)
+          if (!signature_image) throw new Error('Could not create your signature. Please retry.')
+          Object.assign(payload, { tax_form_type: form[0], signature_name: f.signature_name.trim(), signature_image, signed_at: new Date().toISOString(), certified: 'true' })
+        }
+      }
       const res = await fetch('/api/onboarding/submit', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload), signal: AbortSignal.timeout(mode === 'skip' ? 6000 : 45000)
       })
-      if (!res.ok) { const d = await res.json().catch(() => ({})); throw new Error(d.error || 'Submit failed') }
+      const data = await res.json()
+      if (!res.ok || !data.ok) throw new Error(data.error || 'Could not save your details.')
+      if (mode === 'skip') { onDone(); return }
+      setMissing(data.missing || [])
       setStep(4)
     } catch (e: any) {
+      if (mode === 'skip') { onDone(true); return }
       setError(e.message || 'Something went wrong')
     } finally {
       setSubmitting(false)
@@ -157,20 +181,31 @@ export default function OnboardingWizard({ member, onDone }: Props) {
         <div className="bg-white rounded-2xl p-6" style={{ border: '1px solid rgba(226,232,240,.8)', boxShadow: '0 20px 44px -24px rgba(15,23,42,.34), 0 2px 6px -3px rgba(15,23,42,.08)' }}>
           {error && <div className="mb-4 p-3 bg-red-50 border border-red-200 rounded-lg text-red-600 text-[13px]">{error}</div>}
 
+          {step < 4 && (
+            <div className="mb-5 border-b border-gray-100 pb-4 text-sm">
+              <div className="flex flex-wrap justify-between gap-2">
+                <button disabled={submitting} className="font-semibold text-blue-700" onClick={() => editing ? onDone() : submit('skip')}>
+                  {editing ? 'Cancel and return to portal' : 'Skip for now and open portal'}
+                </button>
+                {changed && <button disabled={submitting} className="font-semibold text-blue-700" onClick={() => submit('partial')}>Save progress</button>}
+              </div>
+              <p className="mt-2 text-xs text-gray-500">You can finish later from Profile. {changed ? 'Save progress before leaving. Your tax ID and signature are sent only when you sign.' : 'You can use the portal with details still outstanding.'}</p>
+            </div>
+          )}
           {step === 1 && (
             <>
               <div className="font-extrabold text-[18px] mb-0.5" style={{ fontFamily: "'Archivo', system-ui, sans-serif" }}>Your details</div>
-              <div className="text-[12.5px] text-gray-500 mb-4">Tell us who you are. This goes to admin for review.</div>
-              <div className="grid grid-cols-2 gap-3">
+              <div className="text-[12.5px] text-gray-500 mb-4">{editing ? 'Enter only the details you want to update. A new tax form requires your tax status and signature.' : 'Tell us who you are. You can provide missing details later.'}</div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <Field label="Full Name" value={f.name} onChange={v => set('name', v)} />
                 <Field label="Legal Entity" value={f.entity_name} onChange={v => set('entity_name', v)} />
                 <Select label="Entity Type" value={f.entity_type} onChange={v => set('entity_type', v)} options={[['LLC', 'LLC'], ['Sole Proprietor', 'Sole Proprietor'], ['Individual', 'Individual'], ['Foreign Entity', 'Foreign Entity']]} />
-                <Select label="Residency / Citizenship" value={f.residency_status} onChange={v => set('residency_status', v)} hint="Determines your tax form" options={[['US', 'U.S. person / entity'], ['Foreign-Individual', 'Foreign — individual'], ['Foreign-Entity', 'Foreign — entity']]} />
+                <Select label="U.S. tax status" value={f.residency_status} onChange={v => set('residency_status', v)} hint="Choose your status for tax purposes, independently of your bank location." options={[['US', 'U.S. person / entity'], ['Foreign-Individual', 'Foreign — individual'], ['Foreign-Entity', 'Foreign — entity']]} />
                 <Field label="Street Address" value={f.address} onChange={v => set('address', v)} full />
                 <Field label="City" value={f.city} onChange={v => set('city', v)} />
                 <Field label="State" value={f.state} onChange={v => set('state', v)} />
                 <Field label="ZIP" value={f.zip} onChange={v => set('zip', v)} />
-                <Field label="Country" value={f.country} onChange={v => set('country', v)} hint="For W-8 (foreign) forms" />
+                <Field label="Country" value={f.country} onChange={v => set('country', v)}  />
                 <Field label="AP Contact" value={f.ap_contact_name} onChange={v => set('ap_contact_name', v)} />
                 <Field label="AP Email" value={f.ap_email} onChange={v => set('ap_email', v)} />
                 <Field label="AP Phone" value={f.ap_phone} onChange={v => set('ap_phone', v)} />
@@ -184,12 +219,12 @@ export default function OnboardingWizard({ member, onDone }: Props) {
           {step === 2 && (
             <>
               <div className="font-extrabold text-[18px] mb-0.5" style={{ fontFamily: "'Archivo', system-ui, sans-serif" }}>Payment info</div>
-              <div className="text-[12.5px] text-gray-500 mb-4">Choose how you're paid. Sensitive fields are encrypted and masked after saving.</div>
+              <div className="text-[12.5px] text-gray-500 mb-4">Choose where your receiving bank is located.</div>
               <div className="mb-4">
-                <Select label="Payment Method" value={f.payment_method} onChange={v => set('payment_method', v)} options={[['ACH', 'ACH — Domestic (US)'], ['Wire', 'Wire — International']]} />
+                <Select label="Receiving bank location" value={f.payment_method} onChange={v => set('payment_method', v)} options={[['ACH', 'U.S. bank including Puerto Rico — ACH'], ['Wire', 'Foreign bank — International wire']]} />
               </div>
               {f.payment_method === 'Wire' ? (
-                <div className="grid grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <Select label="Bank ID Type" value={f.bank_id_type} onChange={v => set('bank_id_type', v)} options={[['SWIFT', 'SWIFT'], ['IBAN', 'IBAN'], ['ABA', 'ABA'], ['CLABE', 'CLABE'], ['Sort Code', 'Sort Code'], ['Other', 'Other']]} />
                   <Field label="Bank ID" value={f.bank_id} onChange={v => set('bank_id', v)} />
                   <Field label="Bank Name" value={f.bank_name} onChange={v => set('bank_name', v)} full />
@@ -202,8 +237,8 @@ export default function OnboardingWizard({ member, onDone }: Props) {
                   <Field label="Recipient Address 2" value={f.recipient_address_2} onChange={v => set('recipient_address_2', v)} />
                   <Field label="Recipient Address 3" value={f.recipient_address_3} onChange={v => set('recipient_address_3', v)} />
                 </div>
-              ) : (
-                <div className="grid grid-cols-2 gap-3">
+              ) : f.payment_method === 'ACH' && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <Field label="Bank Name" value={f.bank_name} onChange={v => set('bank_name', v)} />
                   <Select label="Account Type" value={f.account_type} onChange={v => set('account_type', v)} options={[['Checking', 'Checking'], ['Savings', 'Savings']]} />
                   <Field label="Routing Number" value={f.routing_number} onChange={v => set('routing_number', v)} />
@@ -217,10 +252,16 @@ export default function OnboardingWizard({ member, onDone }: Props) {
             </>
           )}
 
-          {step === 3 && (
+          {step === 3 && !form && (
+            <div className="text-sm">
+              <p>Choose your tax status in Details before signing a tax form. If unsure, save your progress and contact your administrator.</p>
+              <button className="mt-4 font-semibold text-blue-700" onClick={() => setStep(1)}>Return to details</button>
+            </div>
+          )}
+          {step === 3 && form && (
             <>
               <div className="font-extrabold text-[18px] mb-0.5" style={{ fontFamily: "'Archivo', system-ui, sans-serif" }}>Tax form</div>
-              <div className="text-[12.5px] text-gray-500 mb-4">Auto-selected from your residency. Review your tax ID and sign.</div>
+              <div className="text-[12.5px] text-gray-500 mb-4">Selected from your tax status. Review your tax ID and sign.</div>
               <div className="flex items-center gap-3 p-3.5 rounded-xl mb-4" style={{ border: '1px solid rgba(37,99,235,.25)', background: '#eff5ff' }}>
                 <div className="w-10 h-10 rounded-lg bg-white flex items-center justify-center text-blue-600" style={{ border: '1px solid rgba(37,99,235,.2)' }}><FileText size={18} /></div>
                 <div>
@@ -231,9 +272,9 @@ export default function OnboardingWizard({ member, onDone }: Props) {
               </div>
               <div className="grid grid-cols-2 gap-3 mb-4">
                 <Select label="Tax ID Type" value={f.tax_id_type} onChange={v => set('tax_id_type', v)} options={[['EIN', 'EIN'], ['SSN', 'SSN'], ['ITIN', 'ITIN'], ['VAT', 'VAT'], ['Foreign', 'Foreign']]} />
-                <Field label="Tax ID" value={f.tax_id} onChange={v => set('tax_id', v)} hint="Encrypted after saving" />
+                <Field label="Tax ID" value={f.tax_id} onChange={v => set('tax_id', v)}  />
               </div>
-              <label className="flex gap-2.5 p-3 border border-gray-200 rounded-lg mb-3 cursor-pointer" onClick={() => setCert(!cert)}>
+              <label className="flex gap-2.5 p-3 border border-gray-200 rounded-lg mb-3 cursor-pointer focus-within:ring-2"><input type="checkbox" className="sr-only" checked={cert} onChange={e => setCert(e.target.checked)} />
                 <span className="w-[18px] h-[18px] rounded flex-shrink-0 mt-0.5 relative" style={{ background: cert ? '#2563eb' : '#fff', border: cert ? '2px solid #2563eb' : '2px solid #cbd5e1' }}>{cert && <Check size={12} color="#fff" style={{ position: 'absolute', top: 1, left: 1 }} />}</span>
                 <span className="text-[12px] text-gray-700 leading-relaxed">Under penalties of perjury, I certify the information is true, correct, and complete, and I am the person named above.</span>
               </label>
@@ -252,7 +293,7 @@ export default function OnboardingWizard({ member, onDone }: Props) {
               </div>
               <div className="flex justify-between mt-5">
                 <button onClick={() => setStep(2)} className="flex items-center gap-2 px-5 py-2.5 rounded-xl text-gray-500 text-[14px] font-bold bg-white border border-gray-200"><ArrowLeft size={15} /> Back</button>
-                <button onClick={submit} disabled={!cert || !f.signature_name || submitting} className="flex items-center gap-2 px-5 py-2.5 rounded-xl text-white text-[14px] font-bold disabled:opacity-40" style={{ background: 'linear-gradient(135deg,#2563eb,#1e3a8a)' }}>
+                <button onClick={() => submit('sign')} disabled={!cert || !f.signature_name.trim() || !f.tax_id.trim() || !f.tax_id_type || submitting} className="flex items-center gap-2 px-5 py-2.5 rounded-xl text-white text-[14px] font-bold disabled:opacity-40" style={{ background: 'linear-gradient(135deg,#2563eb,#1e3a8a)' }}>
                   {submitting ? <><Loader2 size={15} className="animate-spin" /> Submitting...</> : <>Sign &amp; submit <Check size={15} /></>}
                 </button>
               </div>
@@ -262,9 +303,9 @@ export default function OnboardingWizard({ member, onDone }: Props) {
           {step === 4 && (
             <div className="text-center py-8">
               <div className="w-16 h-16 rounded-2xl flex items-center justify-center mx-auto mb-4 text-emerald-700" style={{ background: 'rgba(16,185,129,.12)', border: '1px solid rgba(16,185,129,.3)' }}><Check size={30} /></div>
-              <div className="font-extrabold text-[20px] mb-2" style={{ fontFamily: "'Archivo', system-ui, sans-serif" }}>Submitted for review</div>
-              <p className="text-[13.5px] text-gray-500 max-w-md mx-auto leading-relaxed">Your details and {form[0]} were sent to admin. You'll be notified once approved. You can log back in anytime with this email to submit time and view documents.</p>
-              <button onClick={onDone} className="mt-6 px-5 py-2.5 rounded-xl text-white text-[14px] font-bold" style={{ background: 'linear-gradient(135deg,#2563eb,#1e3a8a)' }}>Go to portal</button>
+              <div className="font-extrabold text-[20px] mb-2" style={{ fontFamily: "'Archivo', system-ui, sans-serif" }}>Details saved</div>
+              <p className="text-[13.5px] text-gray-500 max-w-md mx-auto leading-relaxed">{missing.length ? 'Still needed: ' + missing.join(', ') + '. You can finish from Profile.' : 'Your details have been submitted to the admin team.'}</p>
+              <button onClick={() => onDone()} className="mt-6 px-5 py-2.5 rounded-xl text-white text-[14px] font-bold" style={{ background: 'linear-gradient(135deg,#2563eb,#1e3a8a)' }}>Go to portal</button>
             </div>
           )}
         </div>

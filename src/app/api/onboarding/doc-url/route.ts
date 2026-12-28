@@ -1,40 +1,18 @@
-// src/app/api/onboarding/doc-url/route.ts
-// Returns a short-lived signed URL for a stored document path.
-// Admins can view any path; a contractor can view their own tax-forms path.
+import { NextRequest } from 'next/server'
+import { getSupabaseAdmin } from '@/lib/contractor-auth'
+import { adminUser,currentContractor,reply,fail,bucket } from '@/lib/onboarding-server'
 
-import { NextRequest, NextResponse } from 'next/server'
-import { getSupabaseAdmin, readSessionFromCookie } from '@/lib/contractor-auth'
-import { isAdminEmail } from '@/lib/admin-allowlist'
-
-export const runtime = 'nodejs'
-
-async function isAdmin(req: NextRequest): Promise<boolean> {
-  const token = (req.headers.get('authorization') || '').replace('Bearer ', '').trim()
-  if (!token) return false
-  const { data } = await getSupabaseAdmin().auth.getUser(token)
-  return !!(data.user?.email && isAdminEmail(data.user.email))
-}
-
-export async function POST(req: NextRequest) {
-  let body: { path?: string }
-  try { body = await req.json() } catch { return NextResponse.json({ error: 'Invalid body' }, { status: 400 }) }
-  const path = body.path
-  if (!path || typeof path !== 'string') {
-    return NextResponse.json({ error: 'Missing path' }, { status: 400 })
+export async function POST(req: NextRequest){
+  const admin=await adminUser(req)
+  const session=admin?null:await currentContractor()
+  if(!admin&&!session)return fail('Sign in again.',401)
+  const path=(await req.json().catch(()=>null))?.path
+  if(typeof path!=='string'||! /^(tax-forms|contracts|documents)\/[0-9a-f-]{36}\/[^/\\%?#]+$/i.test(path)||path.includes('..'))return fail('Invalid path.')
+  if(!admin && path.split('/')[1]!==session?.contractorId)return fail('Access denied.',403)
+  const db=getSupabaseAdmin()
+  for(const name of [bucket,'contractor-uploads']){
+    const {data}=await db.storage.from(name).createSignedUrl(path,300)
+    if(data?.signedUrl)return reply({url:data.signedUrl})
   }
-
-  let allowed = await isAdmin(req)
-  if (!allowed) {
-    const session = await readSessionFromCookie()
-    if (session && path.startsWith(`tax-forms/${session.contractorId}/`)) allowed = true
-  }
-  if (!allowed) {
-    return NextResponse.json({ error: 'Not authorized' }, { status: 401 })
-  }
-
-  const { data, error } = await getSupabaseAdmin().storage.from('contractor-uploads').createSignedUrl(path, 300)
-  if (error || !data) {
-    return NextResponse.json({ error: 'Could not sign URL' }, { status: 500 })
-  }
-  return NextResponse.json({ url: data.signedUrl })
+  return fail('Document unavailable.',404)
 }

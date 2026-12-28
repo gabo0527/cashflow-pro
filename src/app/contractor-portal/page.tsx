@@ -15,6 +15,7 @@ import { useBillingPolicies } from '@/hooks/useBillingPolicies'
 import { billingPolicy, billingPeriod, lastClosedBillingPeriod, invoiceDueDate, invoiceBillingMonth, billingMonthLabel } from '@/lib/billing-periods'
 import { localToday } from '@/lib/payables'
 import { createClient } from '@supabase/supabase-js'
+import OnboardingProfile, { type OnboardingStatus } from './OnboardingProfile'
 import OnboardingWizard from './OnboardingWizard'
 import IdleLogout from '@/components/IdleLogout'
 import ExpensesTab from './ExpensesTab'
@@ -32,10 +33,7 @@ const invoiceStore = createInvoiceStore(supabase, true)
 interface TeamMember {
   id: string; name: string; email: string; cost_type?: string; cost_amount?: number; company_id?: string; onboarding_status?: string; entity_name?: string
   phone?: string; address?: string; city?: string; state?: string; zip?: string; country?: string
-  bank_name?: string; routing_number?: string; account_number?: string; account_type?: string
-  swift_code?: string; iban?: string; bank_address?: string; intermediary_bank?: string
-  nda_url?: string; mspa_url?: string; psa_schedule_url?: string; w9_url?: string; w8ben_url?: string; w8bene_url?: string
-  nda_expires?: string; mspa_expires?: string; psa_expires?: string
+
 }
 interface Assignment { project_id: string; project_name: string; client_id: string; client_name: string; payment_type: string; rate: number }
 interface TimesheetRow { assignment: Assignment; label: string; projectHeading?: string; isScope?: boolean }
@@ -386,6 +384,25 @@ export default function ContractorPortal() {
   const [step, setStep] = useState<'email' | 'portal'>('email')
   const [email, setEmail] = useState('')
   const [member, setMember] = useState<TeamMember | null>(null)
+  const [profileStatus, setProfileStatus] = useState<OnboardingStatus | null>(null)
+  const [profileError, setProfileError] = useState(false)
+  const [statusVersion, refreshStatus] = React.useReducer((v: number) => v + 1, 0)
+  const [offlineSkip, setOfflineSkip] = useState(false)
+  const [portalOpened, setPortalOpened] = useState(false)
+  const [editing, setEditing] = useState(false)
+  useEffect(() => {
+    if (!member?.id) return
+    const controller = new AbortController()
+    setProfileError(false)
+    fetch('/api/onboarding/status', { cache: 'no-store', signal: controller.signal })
+      .then(async response => {
+        if (!response.ok) throw new Error()
+        const status = await response.json()
+        if (!controller.signal.aborted) setProfileStatus(status)
+      })
+      .catch(() => { if (!controller.signal.aborted) setProfileError(true) })
+    return () => controller.abort()
+  }, [member?.id, statusVersion])
   const [docViewUrl, setDocViewUrl] = useState<string | null>(null)
   const [monthHours, setMonthHours] = useState(0)
   const [weekStatus, setWeekStatus] = useState<'none' | 'draft' | 'submitted'>('none')
@@ -548,6 +565,7 @@ export default function ContractorPortal() {
     try {
       await fetch('/api/contractor-auth/logout', { method: 'POST' })
     } catch { /* ignore */ }
+    setProfileStatus(null); setEditing(false); setPortalOpened(false); setOfflineSkip(false); setDocViewUrl(null); setActiveTab('time')
     setStep('email'); setMember(null); setAssignments([]); setRateCards([]); setEmail(''); setError(null)
   }
 
@@ -569,13 +587,13 @@ export default function ContractorPortal() {
       }
 
       try {
-        const res = await fetch('/api/contractor-auth/me', { method: 'GET' })
+        const res = await fetch('/api/contractor-auth/me', { method: 'GET', cache: 'no-store' })
         if (!mounted) return
         if (res.status === 401) return // not logged in, show login screen
         const data = await res.json()
-        if (data?.authenticated && data?.contractor?.email) {
+        if (data?.authenticated && data?.contractor?.id && data?.contractor?.email) {
           setEmail(data.contractor.email)
-          await lookupEmail(data.contractor.email)
+          await lookupEmail(data.contractor.email, data.contractor.id)
         }
       } catch {
         // Network error — let user log in manually
@@ -590,12 +608,12 @@ export default function ContractorPortal() {
   // Called AFTER authentication has succeeded. Loads all the contractor's data.
   // The `emailArg` parameter lets us call this with the verified email from
   // /api/contractor-auth/me, not just the typed email.
-  const lookupEmail = async (emailArg?: string) => {
-    const lookupValue = (emailArg ?? email).trim().toLowerCase()
+  const lookupEmail = async (emailArg: string, contractorId: string) => {
+    const lookupValue = emailArg.trim().toLowerCase()
     if (!lookupValue) { setError('Please enter your email'); return }
     setLoading(true); setError(null)
     try {
-      const { data: md, error: me } = await supabase.from('team_members').select('id, name, email, cost_type, cost_amount, company_id, phone, address, city, state, zip, country, bank_name, routing_number, account_number, account_type, swift_code, iban, bank_address, intermediary_bank, nda_url, mspa_url, psa_schedule_url, w9_url, nda_expires, mspa_expires, psa_expires, onboarding_status, w8ben_url, w8bene_url').eq('email', lookupValue).eq('status', 'active').single()
+      const { data: md, error: me } = await supabase.from('team_members').select('id, name, email, cost_type, cost_amount, company_id, phone, address, city, state, zip, country, entity_name, onboarding_status').eq('email', lookupValue).eq('id', contractorId).eq('status', 'active').single()
       if (me || !md) { setError('Email not found. Contact your administrator.'); setLoading(false); return }
 
       const { data: rcData } = await supabase.from('bill_rates').select('team_member_id, client_id, rate, cost_type, cost_amount').eq('team_member_id', md.id).eq('is_active', true)
@@ -1299,8 +1317,15 @@ export default function ContractorPortal() {
   }
 
   // ============ PORTAL ============
-  if (member && (member.onboarding_status === 'invited' || member.onboarding_status === 'onboarding')) {
-    return <OnboardingWizard member={member} onDone={() => window.location.reload()} />
+  const invited = member?.onboarding_status === 'invited' || member?.onboarding_status === 'onboarding'
+  if (member && (editing || (invited && !portalOpened))) {
+    return <>
+      <IdleLogout onLogout={handleSignOut} />
+      <OnboardingWizard member={{ ...member, ...profileStatus?.details }} editing={editing} onDone={(skippedOffline) => {
+        setOfflineSkip(!!skippedOffline)
+        setEditing(false); setPortalOpened(true); refreshStatus()
+      }} />
+    </>
   }
 
   return (
@@ -1357,6 +1382,28 @@ export default function ContractorPortal() {
 
       {/* Main Content */}
       <main className="max-w-[960px] mx-auto px-4 sm:px-6 py-6">
+        {offlineSkip && <div role="status" className="mb-4 rounded-xl bg-white p-4 text-sm">
+          Your portal is open. We couldn’t record your skip, so you may see onboarding again next time.
+          <button className="ml-2 font-semibold text-blue-700" onClick={() => setEditing(true)}>Resume onboarding</button>
+        </div>}
+        {profileError && <div role="alert" className="mb-4 rounded-xl bg-white p-4 text-sm">
+          Unable to load onboarding details. <button className="font-semibold text-blue-700" onClick={refreshStatus}>Retry</button>
+        </div>}
+        {profileStatus && (profileStatus.missing.length > 0 || profileStatus.request || profileStatus.pending) && (
+          <section className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-blue-200 bg-blue-50 p-4 text-sm text-blue-950">
+            <div>
+              <h2 className="font-semibold">{profileStatus.request || profileStatus.missing.length ? 'Complete your profile' : 'Details submitted'}</h2>
+              {profileStatus.request && <p className="mt-1 whitespace-pre-wrap">{profileStatus.request}</p>}
+              {!!profileStatus.missing.length && <p className="mt-1">Still needed: {profileStatus.missing.join(', ')}</p>}
+              {profileStatus.pending && <p className="mt-1 text-xs">Your submission is with the admin team. You can keep using the portal.</p>}
+            </div>
+            <div className="flex flex-wrap gap-3">
+              {!!profileStatus.missing.length && <button className="font-semibold text-blue-700" onClick={() => setEditing(true)}>Resume onboarding</button>}
+              {activeTab !== 'profile' && <button className="font-semibold text-blue-700" onClick={() => setActiveTab('profile')}>Profile &amp; uploads</button>}
+            </div>
+          </section>
+        )}
+
         {/* Error Banner */}
         {error && (
           <div className="mb-4 p-3 bg-red-50 border border-red-200 rounded flex items-center gap-2.5 text-red-700 text-[13px]">
@@ -2714,121 +2761,7 @@ export default function ContractorPortal() {
               </div>
             </div>
 
-            {/* Banking — ACH */}
-            <div className={T.card}>
-              <div className="flex items-center gap-2 px-5 py-4 border-b border-gray-100">
-                <CreditCard size={13} className="text-gray-400" />
-                <h2 className={T.sectionTitle}>Banking — ACH (Domestic)</h2>
-              </div>
-              <div className="px-5 py-4 grid grid-cols-2 gap-4">
-                <div className="col-span-2">
-                  <p className={T.label}>Bank Name</p>
-                  <p className="text-[13px] text-gray-900">{member.bank_name || <span className="text-gray-300">Not on file</span>}</p>
-                </div>
-                <div>
-                  <p className={T.label}>Routing Number</p>
-                  <p className="text-[13px] text-gray-900 font-mono">{member.routing_number ? `••••${member.routing_number.slice(-4)}` : <span className="text-gray-300">—</span>}</p>
-                </div>
-                <div>
-                  <p className={T.label}>Account Number</p>
-                  <p className="text-[13px] text-gray-900 font-mono">
-                    {member.account_number
-                      ? `••••${member.account_number.slice(-4)}`
-                      : <span className="text-gray-300">—</span>}
-                  </p>
-                </div>
-                <div>
-                  <p className={T.label}>Account Type</p>
-                  <p className="text-[13px] text-gray-900 capitalize">{member.account_type || <span className="text-gray-300">—</span>}</p>
-                </div>
-              </div>
-            </div>
-
-            {/* Banking — Wire / International */}
-            {(member.swift_code || member.iban || member.bank_address || member.intermediary_bank) && (
-              <div className={T.card}>
-                <div className="flex items-center gap-2 px-5 py-4 border-b border-gray-100">
-                  <CreditCard size={13} className="text-blue-400" />
-                  <h2 className={T.sectionTitle}>Banking — Wire / International</h2>
-                </div>
-                <div className="px-5 py-4 grid grid-cols-2 gap-4">
-                  <div>
-                    <p className={T.label}>SWIFT / BIC</p>
-                    <p className="text-[13px] text-gray-900 font-mono">{member.swift_code || <span className="text-gray-300">—</span>}</p>
-                  </div>
-                  <div>
-                    <p className={T.label}>IBAN</p>
-                    <p className="text-[13px] text-gray-900 font-mono">{member.iban || <span className="text-gray-300">—</span>}</p>
-                  </div>
-                  <div className="col-span-2">
-                    <p className={T.label}>Bank Address</p>
-                    <p className="text-[13px] text-gray-900">{member.bank_address || <span className="text-gray-300">—</span>}</p>
-                  </div>
-                  {member.intermediary_bank && (
-                    <div className="col-span-2">
-                      <p className={T.label}>Intermediary Bank</p>
-                      <p className="text-[13px] text-gray-900">{member.intermediary_bank}</p>
-                    </div>
-                  )}
-                </div>
-              </div>
-            )}
-
-            {/* Legal Documents */}
-            <div className={T.card}>
-              <div className="flex items-center gap-2 px-5 py-4 border-b border-gray-100">
-                <Shield size={13} className="text-gray-400" />
-                <h2 className={T.sectionTitle}>Legal Documents</h2>
-              </div>
-              <div className="px-5 py-4 space-y-3">
-                {([
-                  { field: 'nda_url' as const, label: 'Non-Disclosure Agreement (NDA)', expires: member.nda_expires },
-                  { field: 'mspa_url' as const, label: 'Master Services & Purchase Agreement (MSPA)', expires: member.mspa_expires },
-                  { field: 'psa_schedule_url' as const, label: 'PSA Schedule', expires: member.psa_expires },
-                  { field: 'w9_url' as const, label: 'W-9 Tax Form', expires: null },
-                  { field: 'w8ben_url' as const, label: 'W-8BEN Tax Form', expires: null },
-                  { field: 'w8bene_url' as const, label: 'W-8BEN-E Tax Form', expires: null },
-                ] as const).map(({ field, label, expires }) => {
-                  const url = member[field]
-                  if (!url && (field === 'w8ben_url' || field === 'w8bene_url')) return null
-                  const isExpiringSoon = expires && new Date(expires) < new Date(Date.now() + 30 * 86400000)
-                  const isExpired = expires && new Date(expires) < new Date()
-                  return (
-                    <div key={field} className="flex items-center justify-between p-4 bg-gray-50 border border-gray-100 rounded">
-                      <div className="flex items-center gap-3">
-                        <div className={`w-8 h-8 rounded flex items-center justify-center shrink-0 ${url ? 'bg-blue-50' : 'bg-gray-100'}`}>
-                          <FileText size={14} className={url ? 'text-blue-600' : 'text-gray-300'} />
-                        </div>
-                        <div>
-                          <p className="text-[13px] text-gray-900 font-medium">{label}</p>
-                          {expires && (
-                            <p className={`text-[11px] mt-0.5 ${isExpired ? 'text-red-500' : isExpiringSoon ? 'text-amber-500' : 'text-gray-400'}`}>
-                              {isExpired ? 'Expired' : 'Expires'}: {new Date(expires + 'T00:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}
-                            </p>
-                          )}
-                        </div>
-                      </div>
-                      {url ? (
-                        <button
-                          onClick={async () => {
-                            const { data } = await supabase.storage.from('contractor-uploads').createSignedUrl(url, 3600)
-                            if (data?.signedUrl) setDocViewUrl(data.signedUrl)
-                          }}
-                          className="px-3 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 border border-blue-200 rounded hover:bg-blue-100 flex items-center gap-1.5 transition-colors">
-                          <Eye size={12} /> View PDF
-                        </button>
-                      ) : (
-                        <span className="text-[11px] text-gray-300 font-medium">Not uploaded</span>
-                      )}
-                    </div>
-                  )
-                })}
-              </div>
-            </div>
-
-            <p className="text-center text-[11px] text-gray-300 pb-2">
-              To update your information, contact your administrator.
-            </p>
+            <OnboardingProfile key={member.id} status={profileStatus} edit={() => setEditing(true)} refresh={refreshStatus} view={setDocViewUrl} />
           </div>
         )}
       </main>

@@ -57,8 +57,8 @@ interface TeamMember {
   id: string; name: string; email: string; phone: string | null; role: string | null
   status: "active" | "inactive"; employment_type: "employee" | "contractor"
   start_date: string | null; entity_name: string | null; entity_type: string | null
-  address: string | null; bank_name: string | null; account_type: string | null
-  routing_number: string | null; account_number: string | null; payment_method: string | null
+  address: string | null; bank_name?: string | null; account_type?: string | null
+  routing_number?: string | null; account_number?: string | null; payment_method?: string | null
   cost_type: "hourly" | "lump_sum"; cost_amount: number | null
 }
 
@@ -172,7 +172,6 @@ function MetricMini({ label, value, accent, valColor, sub }: { label: string; va
 function MemberDetailFlyout({ member, billRates, clients, stats, onClose, onEdit }: {
   member: TeamMember; billRates: BillRate[]; clients: Client[]; stats?: FlyoutStats; onClose: () => void; onEdit: () => void
 }) {
-  const [showBanking, setShowBanking] = useState(false)
   const memberRates = billRates.filter(r => r.team_member_id === member.id && r.is_active)
   const empStyle = getEmploymentStyle(member.employment_type)
   const avTint = member.status !== 'active' ? { bg: 'rgba(100,116,139,0.1)', color: '#64748b', border: 'rgba(100,116,139,0.25)' } : member.employment_type === 'employee' ? { bg: 'rgba(37,99,235,0.09)', color: '#2563eb', border: 'rgba(37,99,235,0.18)' } : { bg: 'rgba(194,102,12,0.1)', color: '#c2660c', border: 'rgba(194,102,12,0.22)' }
@@ -276,18 +275,8 @@ function MemberDetailFlyout({ member, billRates, clients, stats, onClose, onEdit
           <div className="space-y-3">
             <div className="flex items-center justify-between">
               <h3 className={`vLbl text-[11px] font-bold uppercase text-gray-400`}>Banking</h3>
-              {member.bank_name && <button onClick={() => setShowBanking(!showBanking)} className={`text-xs ${THEME.textMuted} hover:text-gray-900 flex items-center gap-1`}>
-                {showBanking ? <EyeOff size={14} /> : <Eye size={14} />} {showBanking ? "Hide" : "Show"}
-              </button>}
+              <a className="text-xs text-blue-700" href="/contractor-management#onboarding">Manage in Contractors</a>
             </div>
-            {member.bank_name ? (
-              <div className="p-5 rounded-xl bg-gray-50 border border-gray-200 space-y-2">
-                <div className="flex justify-between"><span className={THEME.textMuted}>Bank</span><span className={THEME.textPrimary}>{member.bank_name}</span></div>
-                <div className="flex justify-between"><span className={THEME.textMuted}>Routing</span><span className="font-mono text-sm">{showBanking?member.routing_number:maskNumber(member.routing_number)}</span></div>
-                <div className="flex justify-between"><span className={THEME.textMuted}>Account</span><span className="font-mono text-sm">{showBanking?member.account_number:maskNumber(member.account_number)}</span></div>
-                <div className="flex justify-between"><span className={THEME.textMuted}>Method</span><span className={THEME.textPrimary}>{PAYMENT_METHODS.find(m=>m.id===member.payment_method)?.label||"\u2014"}</span></div>
-              </div>
-            ) : <p className={`text-sm ${THEME.textMuted} p-5 rounded-xl bg-gray-50 border border-gray-200 text-center`}>No banking info</p>}
           </div>
         </div>
       </div>
@@ -733,11 +722,6 @@ function MemberModal({ isOpen, onClose, onSave, editingMember }: {
         entity_name: form.entity_name || null,
         entity_type: form.entity_type || null,
         address: form.address || null,
-        bank_name: form.bank_name || null,
-        account_type: form.account_type || null,
-        routing_number: form.routing_number || null,
-        account_number: form.account_number || null,
-        payment_method: form.payment_method || null,
         phone: form.phone || null,
       }
       await onSave(payload); onClose()
@@ -824,29 +808,7 @@ function MemberModal({ isOpen, onClose, onSave, editingMember }: {
               </div>
               <div className={`pt-4 border-t ${THEME.border}`}>
                 <h4 className={`vLbl text-[11px] font-bold uppercase text-gray-400 mb-3`}>Payment Information</h4>
-                <div className="grid grid-cols-2 gap-4">
-                  <div><label className={`block text-xs ${THEME.textMuted} mb-1`}>Bank Name</label>
-                    <input value={form.bank_name} onChange={e=>setForm(p=>({...p,bank_name:e.target.value}))}
-                      className="w-full px-3 py-2 bg-gray-50 border border-gray-200 rounded-lg text-sm text-gray-900 vInp" /></div>
-                  <div><label className={`block text-xs ${THEME.textMuted} mb-1`}>Account Type</label>
-                    <select value={form.account_type} onChange={e=>setForm(p=>({...p,account_type:e.target.value}))}
-                      className="w-full px-3 py-2 bg-gray-50 border border-gray-200 rounded-lg text-sm text-gray-900 vInp">
-                      <option value="">Select...</option>{ACCOUNT_TYPES.map(t=><option key={t.id} value={t.id}>{t.label}</option>)}
-                    </select></div>
-                </div>
-                <div className="grid grid-cols-2 gap-4 mt-4">
-                  <div><label className={`block text-xs ${THEME.textMuted} mb-1`}>Routing Number</label>
-                    <input value={form.routing_number} onChange={e=>setForm(p=>({...p,routing_number:e.target.value}))}
-                      className="w-full px-3 py-2 bg-gray-50 border border-gray-200 rounded-lg text-sm text-gray-900 vInp font-mono" /></div>
-                  <div><label className={`block text-xs ${THEME.textMuted} mb-1`}>Account Number</label>
-                    <input value={form.account_number} onChange={e=>setForm(p=>({...p,account_number:e.target.value}))}
-                      className="w-full px-3 py-2 bg-gray-50 border border-gray-200 rounded-lg text-sm text-gray-900 vInp font-mono" /></div>
-                </div>
-                <div className="mt-4"><label className={`block text-xs ${THEME.textMuted} mb-1`}>Payment Method</label>
-                  <select value={form.payment_method} onChange={e=>setForm(p=>({...p,payment_method:e.target.value}))}
-                    className="w-full px-3 py-2 bg-gray-50 border border-gray-200 rounded-lg text-sm text-gray-900 vInp">
-                    <option value="">Select...</option>{PAYMENT_METHODS.map(m=><option key={m.id} value={m.id}>{m.label}</option>)}
-                  </select></div>
+                <p className="text-sm text-gray-500">Manage payment details in Contractors after saving the member.</p>
               </div>
             </>
           )}
@@ -918,7 +880,7 @@ export default function TeamPage() {
         setCompanyId(profile.company_id)
 
         const [membersRes, clientsRes, projectsRes, billRatesRes, costOverridesRes, timeRes] = await Promise.all([
-          supabase.from("team_members").select("*").eq("company_id", profile.company_id).order("name"),
+          supabase.from("team_members").select("id,name,email,phone,role,status,employment_type,start_date,entity_name,entity_type,address,cost_type,cost_amount,company_id,member_type,default_cost_type,default_cost_rate,services,permission_role").eq("company_id", profile.company_id).order("name"),
           supabase.from("clients").select("id, name").eq("company_id", profile.company_id).order("name"),
           supabase.from("projects").select("id, name, client_id, status, budget").eq("company_id", profile.company_id),
           supabase.from("bill_rates").select("*").eq("company_id", profile.company_id),
