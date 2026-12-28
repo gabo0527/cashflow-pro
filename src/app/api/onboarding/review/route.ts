@@ -69,10 +69,13 @@ export async function POST(req: NextRequest) {
     }
     update.onboarding_status = 'active'
 
-    const { error: upErr } = await supabase.from('team_members').update(update).eq('id', change.contractor_id)
+    const { error: upErr } = await supabase.from('team_members').update(update).eq('id', change.contractor_id).select('id').single()
     if (upErr) return NextResponse.json({ error: upErr.message }, { status: 500 })
 
-    await supabase.from('contractor_profile_changes').update({ status: 'approved', reviewed_by: adminEmail, reviewed_at: now }).eq('id', changeId)
+    const { error: reviewError } = await supabase.from('contractor_profile_changes')
+      .update({ status: 'approved', reviewed_by: adminEmail, reviewed_at: now })
+      .eq('id', changeId).eq('status', 'pending').select('id').single()
+    if (reviewError) return NextResponse.json({ error: 'Profile updated but approval could not be confirmed. Refresh and review the submission.' }, { status: 500 })
     await supabase.from('profile_audit_log').insert({ contractor_id: change.contractor_id, changed_by: adminEmail, field: 'onboarding', old_value: null, new_value: 'approved', action: 'approve' })
     // NOTE: contractor notification wired alongside the invite email.
     return NextResponse.json({ ok: true, status: 'approved' })
