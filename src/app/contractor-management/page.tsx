@@ -25,6 +25,48 @@ const supabase = createClient(
   'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImptYWhmZ3BidGplb211ZXBmb3pmIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjU0OTAxNzcsImV4cCI6MjA4MTA2NjE3N30.3SVDvWCGIYYHV57BpKjpDJVCZLKzuRv8B_VietQDxUQ'
 )
 
+async function onboardingRequest(endpoint: 'reveal' | 'doc-url', body: Record<string, string>) {
+  const { data } = await supabase.auth.getSession()
+  if (!data.session) throw new Error('Sign in required')
+  const response = await fetch('/api/onboarding/' + endpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + data.session.access_token },
+    body: JSON.stringify(body),
+  })
+  if (!response.ok) throw new Error('Request failed')
+  return response.json()
+}
+
+function WireValue({ contractorId, field, label }: {
+  contractorId: string; field: 'bank_id' | 'recipient_account'; label: string
+}) {
+  const [value, setValue] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [failed, setFailed] = useState(false)
+  useEffect(() => {
+    if (value === null) return
+    const timer = setTimeout(() => setValue(null), 30000)
+    return () => clearTimeout(timer)
+  }, [value])
+  const toggle = async () => {
+    if (value !== null) { setValue(null); return }
+    setBusy(true)
+    setFailed(false)
+    try {
+      const result = await onboardingRequest('reveal', { contractorId, field })
+      setValue(result.value || 'Not provided')
+    } catch { setFailed(true) } finally { setBusy(false) }
+  }
+  return <div className="min-w-0">
+    <dt className="text-xs text-gray-500">{label}</dt>
+    <dd className="break-all">{failed ? 'Unable to load' : value ?? '••••••'}
+      <button type="button" disabled={busy} onClick={toggle} className="ml-2 text-xs text-blue-700">
+        {busy ? 'Loading…' : value === null ? 'Show' : 'Hide'}
+      </button>
+    </dd>
+  </div>
+}
+
 const THEME = {
   card: 'bg-white border-gray-200',
   cardHover: 'hover:bg-gray-50',
@@ -62,7 +104,10 @@ interface TeamMember {
   phone?: string; address?: string; city?: string; state?: string; zip?: string; country?: string
   bank_name?: string; routing_number?: string; account_number?: string; account_type?: string
   swift_code?: string; iban?: string; bank_address?: string; intermediary_bank?: string
-  nda_url?: string; mspa_url?: string; psa_schedule_url?: string; w9_url?: string
+  nda_url?: string; mspa_url?: string; psa_schedule_url?: string; w9_url?: string; w8ben_url?: string; w8bene_url?: string
+  payment_method?: string; bank_id_type?: string; recipient_name?: string
+  bank_address_1?: string; bank_address_2?: string; bank_address_3?: string
+  recipient_address_1?: string; recipient_address_2?: string; recipient_address_3?: string
   nda_expires?: string; mspa_expires?: string; psa_expires?: string
 }
 interface Client { id: string; name: string }
@@ -582,7 +627,7 @@ export default function ContractorManagement() {
       const [invRes, expRes, teamRes, clientRes, projRes] = await Promise.all([
         invoiceStore.from('contractor_invoices').select('*, contractor_invoice_lines(*)').order('submitted_at', { ascending: false }),
         supabase.from('contractor_expenses').select('*').order('date', { ascending: false }),
-        supabase.from('team_members').select('id, name, email, status, phone, address, city, state, zip, country, bank_name, routing_number, account_number, account_type, swift_code, iban, bank_address, intermediary_bank, nda_url, mspa_url, psa_schedule_url, w9_url, w8ben_url, w8bene_url, nda_expires, mspa_expires, psa_expires, onboarding_status').order('name'),
+        supabase.from('team_members').select('id, name, email, status, phone, address, city, state, zip, country, bank_name, routing_number, account_number, account_type, swift_code, iban, bank_address, intermediary_bank, nda_url, mspa_url, psa_schedule_url, w9_url, w8ben_url, w8bene_url, payment_method, bank_id_type, recipient_name, bank_address_1, bank_address_2, bank_address_3, recipient_address_1, recipient_address_2, recipient_address_3, nda_expires, mspa_expires, psa_expires, onboarding_status').order('name'),
         supabase.from('clients').select('id, name'),
         supabase.from('projects').select('id, name, client_id'),
       ])
@@ -974,6 +1019,7 @@ export default function ContractorManagement() {
 
   // ============ PROFILE HANDLERS ============
   const openProfile = (member: TeamMember) => {
+    setShowBank(false)
     setProfileMember(member)
     setProfileForm({ ...member })
   }
@@ -1052,14 +1098,16 @@ export default function ContractorManagement() {
       state: profileForm.state || null,
       zip: profileForm.zip || null,
       country: profileForm.country || null,
-      bank_name: profileForm.bank_name || null,
-      routing_number: profileForm.routing_number || null,
-      account_number: profileForm.account_number || null,
-      account_type: profileForm.account_type || null,
-      swift_code: profileForm.swift_code || null,
-      iban: profileForm.iban || null,
-      bank_address: profileForm.bank_address || null,
-      intermediary_bank: profileForm.intermediary_bank || null,
+      ...(profileMember.payment_method === 'Wire' && (profileMember.bank_id_type || profileMember.recipient_name) ? {} : {
+        bank_name: profileForm.bank_name || null,
+        routing_number: profileForm.routing_number || null,
+        account_number: profileForm.account_number || null,
+        account_type: profileForm.account_type || null,
+        swift_code: profileForm.swift_code || null,
+        iban: profileForm.iban || null,
+        bank_address: profileForm.bank_address || null,
+        intermediary_bank: profileForm.intermediary_bank || null,
+      }),
       nda_expires: profileForm.nda_expires || null,
       mspa_expires: profileForm.mspa_expires || null,
       psa_expires: profileForm.psa_expires || null,
@@ -1090,8 +1138,11 @@ export default function ContractorManagement() {
   }
 
   const openProfileDoc = async (path: string) => {
-    const { data } = await supabase.storage.from('contractor-uploads').createSignedUrl(path, 3600)
-    if (data?.signedUrl) setDocViewUrl(data.signedUrl)
+    try {
+      const { url } = await onboardingRequest('doc-url', { path })
+      if (!url) throw new Error()
+      setDocViewUrl(url)
+    } catch { alert('Could not open this document. Check your admin session and try again.') }
   }
 
   // ============ INVOICE ROW GRID ============
@@ -2082,6 +2133,22 @@ export default function ContractorManagement() {
                 </div>
               </section>
 
+              {profileMember.payment_method === 'Wire' && (profileMember.bank_id_type || profileMember.recipient_name) ? (
+                <section key={profileMember.id}>
+                  <h3 className="mb-4 text-xs font-bold uppercase tracking-wide text-gray-500">Banking — Wire / International</h3>
+                  <dl className="grid grid-cols-2 gap-4 text-sm text-gray-900">
+                    <div><dt className="text-xs text-gray-500">Bank</dt><dd>{profileMember.bank_name || '—'}</dd></div>
+                    <div><dt className="text-xs text-gray-500">Recipient</dt><dd>{profileMember.recipient_name || '—'}</dd></div>
+                    <WireValue contractorId={profileMember.id} field="bank_id" label={'Bank ID · ' + (profileMember.bank_id_type || 'Wire')} />
+                    <WireValue contractorId={profileMember.id} field="recipient_account" label="Recipient account / IBAN" />
+                    <div><dt className="text-xs text-gray-500">Bank address</dt>
+                      <dd>{[profileMember.bank_address_1, profileMember.bank_address_2, profileMember.bank_address_3].filter(Boolean).join(', ') || '—'}</dd></div>
+                    <div><dt className="text-xs text-gray-500">Recipient address</dt>
+                      <dd>{[profileMember.recipient_address_1, profileMember.recipient_address_2, profileMember.recipient_address_3].filter(Boolean).join(', ') || '—'}</dd></div>
+                  </dl>
+                  <p className="mt-3 text-xs text-gray-500">Read-only onboarding details. Reveals are logged and hidden after 30 seconds.</p>
+                </section>
+              ) : <>
               {/* Banking — ACH */}
               <section>
                 <div className="flex items-center gap-2 mb-4">
@@ -2154,6 +2221,7 @@ export default function ContractorManagement() {
                 </div>
               </section>
 
+              </>}
               {/* Legal Documents */}
               <section>
                 <div className="flex items-center gap-2 mb-4">
@@ -2161,6 +2229,14 @@ export default function ContractorManagement() {
                   <h3 className="text-[10px] font-bold uppercase tracking-widest text-gray-400">Legal Documents</h3>
                 </div>
                 <div className="space-y-4">
+                  {([['W-8BEN', profileMember.w8ben_url], ['W-8BEN-E', profileMember.w8bene_url]] as const).map(([label, path]) =>
+                    path && <div key={label} className="flex items-center justify-between rounded-lg border border-gray-200 bg-gray-50 p-4">
+                      <span className="text-sm font-medium text-gray-900">{label}</span>
+                      <button type="button" onClick={() => openProfileDoc(path)} className="flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-medium text-blue-700">
+                        <Eye size={12} /> View
+                      </button>
+                    </div>
+                  )}
                   {([
                     { field: 'nda_url' as const, label: 'NDA', expiresField: 'nda_expires' as const },
                     { field: 'mspa_url' as const, label: 'MSPA', expiresField: 'mspa_expires' as const },
