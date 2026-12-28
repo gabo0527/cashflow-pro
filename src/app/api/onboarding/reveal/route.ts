@@ -62,13 +62,16 @@ export async function POST(req: NextRequest) {
 
   let value = ''
   try {
-    value = decryptField(encrypted)
+    // Current wire submissions use plain identifiers. Legacy encrypted values
+    // have at least 29 bytes (IV, tag, nonempty payload), or 40 base64 chars.
+    const wire = field === 'bank_id' || field === 'recipient_account'
+    value = wire && encrypted.length < 40 ? encrypted : decryptField(encrypted)
   } catch {
     return NextResponse.json({ error: 'Could not decrypt' }, { status: 500 })
   }
 
   // Audit the reveal (masked, so the log itself never stores the full secret)
-  await supabase.from('profile_audit_log').insert({
+  const { error: auditError } = await supabase.from('profile_audit_log').insert({
     contractor_id: targetContractor || null,
     changed_by: adminEmail,
     field,
@@ -77,5 +80,6 @@ export async function POST(req: NextRequest) {
     action: 'reveal',
   })
 
-  return NextResponse.json({ value })
+  if (auditError) return NextResponse.json({ error: 'Unable to record access' }, { status: 500 })
+  return NextResponse.json({ value }, { headers: { 'Cache-Control': 'private, no-store' } })
 }
