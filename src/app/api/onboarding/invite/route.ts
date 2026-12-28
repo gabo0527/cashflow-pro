@@ -34,7 +34,7 @@ function inviteHtml(name: string, url: string): string {
       <div style="font-size:11px;font-weight:600;letter-spacing:0.08em;text-transform:uppercase;color:#2563eb;margin-bottom:10px;">Contractor Onboarding &middot; Mano CG LLC</div>
       <h1 style="font-size:22px;margin:0 0 14px;color:#0f172a;font-family:Arial,sans-serif;">You're invited to get set up</h1>
       <p style="font-size:14px;line-height:1.6;margin:0 0 14px;">Hi ${name},</p>
-      <p style="font-size:14px;line-height:1.6;margin:0 0 18px;">Mano CG has invited you to the contractor portal. Complete a short onboarding to set up your profile, payment details, and tax form.</p>
+      <p style="font-size:14px;line-height:1.6;margin:0 0 18px;">Mano CG has invited you to the contractor portal. Use your portal to enter time and complete your profile. You can add missing bank details and documents later.</p>
       <a href="${url}" style="display:inline-block;background:#2563eb;color:#ffffff;text-decoration:none;font-weight:700;font-size:14px;padding:13px 26px;border-radius:10px;">Start onboarding &rarr;</a>
       <div style="border-left:3px solid #2563eb;background:#f3f7ff;border-radius:0 8px 8px 0;padding:11px 14px;font-size:13px;color:#334155;margin:22px 0;">Your login is <b>this email address</b> &mdash; no password. You'll use the same login going forward to submit time and view documents.</div>
     </div>
@@ -60,28 +60,34 @@ export async function POST(req: NextRequest) {
   }
 
   const supabase = getSupabaseAdmin()
-  const { data: c, error: cErr } = await supabase.from('team_members').select('id, name, email').eq('id', contractorId).single()
+  const { data: c, error: cErr } = await supabase.from('team_members').select('id, name, email, onboarding_status, status').eq('id', contractorId).single()
   if (cErr || !c?.email) {
     return NextResponse.json({ error: 'Contractor not found' }, { status: 404 })
   }
 
-  await supabase.from('team_members').update({ onboarding_status: 'invited' }).eq('id', contractorId)
+  if (c.status !== 'active' || c.onboarding_status === 'pending') {
+    return NextResponse.json({error:'Check member status or finish the pending submission first.'},{status:409})
+  }
 
   const url = 'https://vantagefp.co/contractor-portal'
   let emailSent = false
   try {
     const resend = new Resend(process.env.RESEND_API_KEY)
-    await resend.emails.send({
+    const result = await resend.emails.send({
       from: FROM_EMAIL,
       to: c.email,
       subject: 'You are invited to onboard - Mano CG',
-      html: inviteHtml(c.name || 'there', url),
+      html: inviteHtml((c.name || 'there').replace(/[<>&]/g,''), url),
     })
-    emailSent = true
+    emailSent = !!result.data?.id && !result.error
   } catch {
-    // Email failure should not block the invite; status is already set.
+    emailSent = false
   }
 
+  if (!emailSent) return NextResponse.json({error:'Invite email could not be queued.'},{status:502})
+  const {error:syncError} = await supabase.from('team_members').update({onboarding_status:'invited'}).eq('id',contractorId)
+    .match({status:'active'}).or('onboarding_status.is.null,onboarding_status.neq.pending').select('id').single()
+  if(syncError)return NextResponse.json({error:'Email queued. Refresh and check the current profile status.'},{status:409})
   await supabase.from('profile_audit_log').insert({
     contractor_id: contractorId, changed_by: adminEmail, field: 'onboarding', old_value: null, new_value: 'invited', action: 'invite',
   })

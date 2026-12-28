@@ -62,10 +62,10 @@ export async function POST(req: NextRequest) {
 
   let value = ''
   try {
-    // Current wire submissions use plain identifiers. Legacy encrypted values
-    // have at least 29 bytes (IV, tag, nonempty payload), or 40 base64 chars.
-    const wire = field === 'bank_id' || field === 'recipient_account'
-    value = wire && encrypted.length < 40 ? encrypted : decryptField(encrypted)
+    // New values have an explicit version tag. Preserve access to legacy records.
+    if (encrypted.startsWith('enc:v1:')) value = decryptField(encrypted.slice(7))
+    else if (encrypted.length >= 44 && /^[a-zA-Z0-9+/]+={0,2}$/.test(encrypted)) value = decryptField(encrypted)
+    else value = encrypted
   } catch {
     return NextResponse.json({ error: 'Could not decrypt' }, { status: 500 })
   }
