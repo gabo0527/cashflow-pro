@@ -39,7 +39,7 @@ export async function POST(req: NextRequest) {
   const payload: Record<string, any> = {}
   const auditRows: any[] = []
   for (const [k, v] of Object.entries(body)) {
-    if (k === '__kind') continue
+    if (k === '__kind' || ['w9_url', 'w8ben_url', 'w8bene_url'].includes(k)) continue
     if (v === undefined || v === null || v === '') continue
     payload[k] = v
     if (SENSITIVE.includes(k)) {
@@ -54,7 +54,8 @@ export async function POST(req: NextRequest) {
     }
   }
 
-  // Generate the signed IRS tax form from the payload (non-blocking).
+  // Only trust a path produced by this submission.
+  let formStored = false
   try {
     const formType = payload.tax_form_type as IrsFormType
     const tplName = formType === 'W-9' ? 'fw9.pdf' : formType === 'W-8BEN' ? 'fw8ben.pdf' : formType === 'W-8BEN-E' ? 'fw8bene.pdf' : ''
@@ -70,13 +71,17 @@ export async function POST(req: NextRequest) {
         })
         const path = `tax-forms/${contractorId}/${Date.now()}_${formType}.pdf`
         const up = await supabase.storage.from('contractor-uploads').upload(path, Buffer.from(filled), { contentType: 'application/pdf', upsert: true })
-        if (!up.error) {
+        if (!up.error && filled.length > 0) {
+          formStored = true
           const urlKey = formType === 'W-9' ? 'w9_url' : formType === 'W-8BEN' ? 'w8ben_url' : 'w8bene_url'
           payload[urlKey] = path
         }
       }
     }
-  } catch { /* PDF generation is non-blocking; onboarding still succeeds */ }
+  } catch { /* Report failure without logging submitted tax information. */ }
+  if (!formStored && (kind === 'onboarding' || payload.tax_form_type)) {
+    return NextResponse.json({ error: 'Your tax form could not be saved. Please retry before leaving this page or contact your administrator.' }, { status: 503 })
+  }
 
   const { error: insErr } = await supabase
     .from('contractor_profile_changes')
