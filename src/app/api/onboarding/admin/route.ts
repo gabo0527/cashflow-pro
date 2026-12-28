@@ -1,3 +1,4 @@
+import { secureExisting } from '@/lib/onboarding-migration'
 import { NextRequest } from 'next/server'
 import { adminUser, bucket, fail, profiles, reply, secrets } from '@/lib/onboarding-server'
 import { getSupabaseAdmin } from '@/lib/contractor-auth'
@@ -10,7 +11,8 @@ export async function GET(req:NextRequest){
   if(!await adminUser(req))return fail('Admin sign-in required.',401)
   try{
     const {data,error}=await getSupabaseAdmin().rpc('onboarding_legacy_paths')
-    return reply({...await profiles(),legacyCount:error?null:data.length})
+    const count=await getSupabaseAdmin().rpc('onboarding_encryption_candidates',{}, {head:true,count:'exact'})
+    return reply({...await profiles(),legacyCount:error?null:data.length,unprotected:count.count||0})
   }catch{return fail('Unable to load the onboarding queue.',503)}
 }
 export async function POST(req:NextRequest){
@@ -24,12 +26,20 @@ export async function POST(req:NextRequest){
     let moved=0
     for(const {path} of data.slice(0,20)){
       const result=await db.storage.from('contractor-uploads').move(path,path,{destinationBucket:bucket})
-      if(!result.error)moved++
+      if(!result.error){
+        moved++
+        const owner=path.split('/')[1]
+        await db.from('profile_audit_log').insert({contractor_id:owner,changed_by:actor,field:'storage',action:'private_move'})
+      }
     }
     const {data:after,error:checkError}=await db.rpc('onboarding_legacy_paths')
     if(checkError)return fail('Check document inventory again.',503)
-    await db.from('profile_audit_log').insert({changed_by:actor,field:'storage',action:'private_move',new_value:String(moved)})
+
     return reply({ok:true,moved,remaining:after.length})
+  }
+  if(body?.encryptLegacy===true){
+    try{return reply({ok:true,protectedRows:await secureExisting(actor)})}
+    catch{return fail('Could not protect all earlier records. Refresh before retrying.',409)}
   }
   const id=body?.contractorId
   if(typeof id!=='string')return fail('Choose a contractor.')

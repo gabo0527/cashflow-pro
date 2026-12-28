@@ -204,7 +204,8 @@ test('real portal opens only the selected project/day, closes on Enter, and expa
   const writes = []
   global.fetch = async (url, options) => {
     let body = { drafts: [] }
-    if (url === '/api/contractor-auth/me') body = { authenticated: true, contractor: { email: 'test@example.test' } }
+    if (url === '/api/onboarding/status') body = { missing:['Bank name'],pending:true,request:null,documents:[] }
+    if (url === '/api/contractor-auth/me') body = { authenticated: true, contractor: { id:'fixture-contractor', email: 'test@example.test' } }
     if (options?.method === 'POST') {
       const requestBody = JSON.parse(options.body)
       writes.push({ url, body: requestBody })
@@ -220,7 +221,7 @@ test('real portal opens only the selected project/day, closes on Enter, and expa
   const icons = new Proxy({ __esModule: true }, { get: (target, name) => name === '__esModule' ? true : () => null })
   const Page = loadTS('src/app/contractor-portal/page.tsx', {
     '@supabase/supabase-js': { createClient: () => supabase },
-    './OnboardingWizard': () => null, './ExpensesTab': () => null,
+    './OnboardingProfile': () => null, './OnboardingWizard': () => null, './ExpensesTab': () => null,
     '@/components/IdleLogout': () => null, '@/lib/timesheet-daily': daily,
     '@/hooks/useBillingPolicies': {useBillingPolicies:()=>({policies:[{client_id:'client-two',project_id:null,cycle_start_day:26,net_days:45,contractor_payment_basis:'client_payment',effective_start:'2020-01-01'}],loading:false,error:''})},
     'lucide-react': icons, recharts: icons,
@@ -366,6 +367,9 @@ test('actual Time Tracking Detailed view displays the correct daily descriptions
   const Page = loadTS('src/app/time-tracking/page.tsx', {
     '@/components/time-tracking/ResourceReportBuilder': { __esModule: true, default: () => null },
     '@supabase/supabase-js': { createClient: () => supabase },
+    'next/navigation': {useSearchParams:()=>new URLSearchParams()},
+    '@/lib/commercial':loadTS('src/lib/commercial.ts'), '@/hooks/useBillingPolicies':{useBillingPolicies:()=>({policies:[],loading:false,error:''})},
+    '@/lib/timesheet-daily': daily,
     '@/lib/supabase': { getCurrentUser: async () => ({ user: { id: 'admin' } }) },
     '@/components/projects/shared': loadTS('src/components/projects/shared.tsx'),
     '@/components/commercial/CommercialDocuments': loadTS('src/components/commercial/CommercialDocuments.tsx', { '@/lib/supabase': {supabase:{}}, '@/lib/commercial': loadTS('src/lib/commercial.ts'), './useCommercialDialog': {__esModule:true,default:()=>{}} }),

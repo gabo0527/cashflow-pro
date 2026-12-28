@@ -13,6 +13,7 @@ export type Summary = {
   notificationFailed?: boolean
 }
 export type AdminData = {
+  unprotected?:number
   legacyCount?: number
   profiles: Record<string, Summary>
   pending: { id: string; contractor_id: string; kind: string; payload: Record<string, string> }[]
