@@ -22,7 +22,7 @@ export default function ProjectTimesheetReportBuilder({entries,projects,resource
   const [clientId,setClientId]=useState(initialProject?.clientId || '')
   const [projectIds,setProjectIds]=useState(()=>{const ids=projectOptions.filter(p=>p.clientId===initialProject?.clientId&&initialProjects.includes(p.id)).map(p=>p.id);return ids.length?ids:initialProject?[initialProject.id]:[]})
   const [selectedResources,setResources]=useState(initialResources)
-  const [includeBilling,setIncludeBilling]=useState(false)
+  const [includeBilling,setIncludeBilling]=useState(clientId===blackbirdId)
   const [mode,setMode]=useState<'week'|'month'|'range'>('week')
   const [week,setWeek]=useState(shiftDate(mondayOf(today()),-7)),[month,setMonth]=useState(today().slice(0,7))
   const [rangeFrom,setRangeFrom]=useState(shiftDate(mondayOf(today()),-7)),[rangeTo,setRangeTo]=useState(shiftDate(mondayOf(today()),-1))
@@ -91,7 +91,7 @@ export default function ProjectTimesheetReportBuilder({entries,projects,resource
   const valid=!!reports?.length&&chosen.length>0&&Object.values(sections).some(Boolean)
   const budgetBlocked=(reports?.some(r=>r.budget?.percent===null) || false) || (includeBilling && !Number.isFinite(totalCents))
   function chooseProjects(ids:string[],nextClient=clientId){
-    if(nextClient!==clientId)setIncludeBilling(false)
+    if(nextClient!==clientId)setIncludeBilling(nextClient===blackbirdId)
     const selected=projectOptions.filter(p=>p.clientId===nextClient&&ids.includes(p.id)).map(p=>p.id)
     generation.current++;setBusy(false);setClientId(nextClient);setProjectIds(selected)
     if (nextClient !== clientId) setResources(resources.map(r=>r.id))
@@ -194,7 +194,7 @@ export default function ProjectTimesheetReportBuilder({entries,projects,resource
     </fieldset>{error&&<p role="alert" className="mt-3 text-sm text-red-700">{error}</p>}</section>
     <main className="max-w-5xl mx-auto p-3 sm:p-8 space-y-6" aria-label="Project report preview">
       {reports && reports.length>0 && <section aria-label="Client billing totals" className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
-        <div className="flex justify-between gap-3"><h2 className="font-semibold">Hourly client billing · USD</h2>
+        <div className="flex justify-between gap-3"><h2 className="font-semibold">Amount to bill · USD</h2>
           <span className="text-xs text-slate-500">{includeBilling?'Included in PDF':'Admin preview only'}</span></div>
         <p className="mb-3 text-xs text-slate-500">All selected projects · Billable hours at client rates. Fixed fees excluded.</p>
         <table className="w-full text-sm tabular-nums"><thead><tr className="bg-slate-100 text-slate-600">
