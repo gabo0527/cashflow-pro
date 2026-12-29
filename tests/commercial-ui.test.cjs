@@ -318,6 +318,7 @@ test("time tracking combines three employees, five projects and a custom date ra
     { get: (target, name) => (name === "__esModule" ? true : () => null) },
   );
   const Page = load("src/app/time-tracking/page.tsx", {
+    "@/components/projects/AdminPrograms": load("src/components/projects/AdminPrograms.tsx"),
     "@/hooks/useBillingPolicies": {useBillingPolicies:()=>({policies:[{client_id:"client",project_id:null,cycle_start_day:26,net_days:45,contractor_payment_basis:"client_payment"}],loading:false,error:""})},
     "@/components/time-tracking/ResourceReportBuilder": { __esModule: true, default: () => null },
     "@supabase/supabase-js": { createClient: () => supabase },
