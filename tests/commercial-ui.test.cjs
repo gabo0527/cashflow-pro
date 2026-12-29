@@ -267,7 +267,7 @@ test("time tracking combines three employees, five projects and a custom date ra
   const projects = Array.from({ length: 6 }, (_, i) => ({
     id: "p" + i,
     name: "Project " + i,
-    client_id: "client",
+    client_id: i === 5 ? "other" : "client",
     budget_type: "time_and_materials",
     billing_model: "per_scope",
     bill_rate: 100,
@@ -290,7 +290,7 @@ test("time tracking combines three employees, five projects and a custom date ra
     profiles: { company_id: "company" },
     team_members: members,
     projects,
-    clients: [{ id: "client", name: "Client One" }],
+    clients: [{ id: "client", name: "Client One" }, { id: "other", name: "Other" }],
     time_entries: entries,
   };
   const supabase = {
@@ -403,7 +403,22 @@ test("time tracking combines three employees, five projects and a custom date ra
     for (const section of employeeSections)
       assert.equal(section.props.badge, "5.0 hrs");
     const clientSelect=renderer.root.findAllByType("select").find(s=>s.findAllByType("option").some(o=>o.props.value==="client"));
-    await act(async()=>clientSelect.props.onChange({target:{value:"client"}}));
+    const projectInputs = () => picker("Projects").findAllByType("input");
+    const switchClient = async value => {
+      await act(async () => clientSelect.props.onChange({ target: { value } }));
+    };
+    await switchClient("other");
+    assert.equal(projectInputs().length, 1);
+    assert.ok(projectInputs()[0].props.checked);
+    assert.match(text(picker("Projects").children), /Project 5/);
+    await act(async () => projectInputs()[0].props.onChange({ target: { checked: false } }));
+    await switchClient("all");
+    assert.equal(projectInputs().length, 6);
+    assert.ok(projectInputs().every(input => input.props.checked));
+    await switchClient("client");
+    assert.equal(projectInputs().length, 5);
+    assert.doesNotMatch(text(picker("Projects").children), /Project 5/);
+    assert.ok(projectInputs().every(input => input.props.checked));
     await act(async()=>button("Client billing period").props.onClick());
     await act(async()=>renderer.root.findByProps({"aria-label":"Billing closing month"}).props.onChange({target:{value:"2026-10"}}));
     assert.match(text(renderer.toJSON()),/26th–25th/);assert.match(text(renderer.toJSON()),/Net 45/);
