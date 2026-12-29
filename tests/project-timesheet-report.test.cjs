@@ -27,6 +27,8 @@ test('client selection scopes projects and contractors; all, subset and empty se
  await act(async()=>button('Select all projects').props.onClick());
  assert.equal(tree.root.findAllByProps({'aria-label':'Include project Assigned site, no hours'}).length,0);
  assert.equal(tree.root.findAllByProps({'aria-label':'Weekly hours'}).length,2);
+ const pdfBilling=()=>tree.root.findAllByType('label').find(l=>l.children.includes('Include client billing totals in PDF')).findByType('input')
+ assert.equal(pdfBilling().props.checked,true)
  const hours=label=>byLabel(label).children.join('')
  assert.equal(hours('Hours for Ana López'),'10 hrs')
  assert.equal(hours('Hours for Bea'),'12 hrs')
@@ -51,7 +53,14 @@ test('client selection scopes projects and contractors; all, subset and empty se
  await act(async()=>byLabel('Include project Raleigh').props.onChange({target:{checked:false}}));assert.equal(tree.root.findAllByProps({'aria-label':'Weekly hours'}).length,1);assert.ok(!tree.root.findAllByType('textarea').some(t=>t.props['data-project']==='Raleigh'));
  assert.equal(hours('Total client billing'),'$500.00')
  assert.equal(hours('Selected hours'),'5 hrs')
+ await act(async()=>pdfBilling().props.onChange({target:{checked:false}}))
+ assert.equal(pdfBilling().props.checked,false)
+ assert.equal(hours('Total client billing'),'$500.00')
  await act(async()=>byLabel('Report client').props.onChange({target:{value:'amb'}}));assert.equal(tree.root.findAllByProps({'aria-label':'Include project Remington'}).length,0);assert.equal(byLabel('Include project Infrapartners').props.checked,true);assert.equal(byLabel('Include contractor Dan').props.checked,true);assert.equal(tree.root.findAllByProps({'aria-label':'Weekly hours'}).length,1);
+ assert.equal(pdfBilling().props.checked,true)
+ assert.equal(hours('Billing for Dan'),'$900.00')
+ assert.equal(hours('Total client billing'),'$900.00')
+ assert.equal(tree.root.findAllByProps({'aria-label':'Billing for Bea'}).length,0)
  await act(async()=>button('Clear projects').props.onClick());assert.equal(tree.root.findAllByProps({'aria-label':'Weekly hours'}).length,0);assert.equal(button('Download PDF').props.disabled,true);
  assert.equal(hours('Selected hours'),'0 hrs')
  await act(async()=>tree.unmount());

@@ -22,7 +22,7 @@ export default function ProjectTimesheetReportBuilder({entries,projects,resource
   const [clientId,setClientId]=useState(initialProject?.clientId || '')
   const [projectIds,setProjectIds]=useState(()=>{const ids=projectOptions.filter(p=>p.clientId===initialProject?.clientId&&initialProjects.includes(p.id)).map(p=>p.id);return ids.length?ids:initialProject?[initialProject.id]:[]})
   const [selectedResources,setResources]=useState(initialResources)
-  const [includeBilling,setIncludeBilling]=useState(clientId===blackbirdId)
+  const [includeBilling,setIncludeBilling]=useState(true)
   const [mode,setMode]=useState<'week'|'month'|'range'>('week')
   const [week,setWeek]=useState(shiftDate(mondayOf(today()),-7)),[month,setMonth]=useState(today().slice(0,7))
   const [rangeFrom,setRangeFrom]=useState(shiftDate(mondayOf(today()),-7)),[rangeTo,setRangeTo]=useState(shiftDate(mondayOf(today()),-1))
@@ -91,7 +91,7 @@ export default function ProjectTimesheetReportBuilder({entries,projects,resource
   const valid=!!reports?.length&&chosen.length>0&&Object.values(sections).some(Boolean)
   const budgetBlocked=(reports?.some(r=>r.budget?.percent===null) || false) || (includeBilling && !Number.isFinite(totalCents))
   function chooseProjects(ids:string[],nextClient=clientId){
-    if(nextClient!==clientId)setIncludeBilling(nextClient===blackbirdId)
+    if(nextClient!==clientId)setIncludeBilling(true)
     const selected=projectOptions.filter(p=>p.clientId===nextClient&&ids.includes(p.id)).map(p=>p.id)
     generation.current++;setBusy(false);setClientId(nextClient);setProjectIds(selected)
     if (nextClient !== clientId) setResources(resources.map(r=>r.id))
