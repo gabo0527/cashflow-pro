@@ -1,4 +1,5 @@
 'use client'
+import { adminProject, } from '@/components/projects/AdminPrograms'
 
 // PROJECTS LIST — Blueprint rebuild (revenue-only)
 // Row layout: Project | Status | Type | Basis | Recognized | Hours | Ends
@@ -114,6 +115,7 @@ const ProjectsSection = forwardRef<ProjectsSectionHandle, ProjectsSectionProps>(
       }
       return {
         ...p,
+        display: adminProject(p.client_id, p.name || ''),
         contractType: rev.type,
         recognized: rev.recognized,
         thisMonth: rev.thisMonth,
@@ -141,11 +143,11 @@ const ProjectsSection = forwardRef<ProjectsSectionHandle, ProjectsSectionProps>(
     result = result.filter(p=>statuses.includes(p.status)&&selectedClients.includes(p.client_id||'none')&&selectedProjects.includes(p.id)&&models.includes(p.contractType))
     if (searchQuery) {
       const q = searchQuery.toLowerCase()
-      result = result.filter(p => p.name?.toLowerCase().includes(q) || p.clientName.toLowerCase().includes(q))
+      result = result.filter(p => p.display.label.toLowerCase().includes(q) || p.name?.toLowerCase().includes(q) || p.clientName.toLowerCase().includes(q))
     }
     const dir = sortDir === 'asc' ? 1 : -1
     const val = (p: any) => {
-      if (sortField === 'name') return p.name || ''
+      if (sortField === 'name') return p.display.label
       if (sortField === 'hours') return p.actualHours
       if (sortField === 'ends') return p.end_date || '9999-12-31'
       return p.recognized + p.changeOrders.reduce((s: number, co: any) => s + co.recognized, 0)
@@ -184,7 +186,8 @@ const ProjectsSection = forwardRef<ProjectsSectionHandle, ProjectsSectionProps>(
       <div className={`flex items-center gap-2 min-w-0 ${isCO ? 'pl-7' : ''}`}>
         {isCO && <span className="text-[9px] font-extrabold px-1.5 py-0.5 rounded bg-slate-100 text-slate-500 shrink-0" style={AR}>CO</span>}
         <button onClick={() => onViewProject?.(p.id)} className="font-semibold text-slate-900 truncate text-left hover:underline" style={{ textDecorationColor: BLUEPRINT.blue }}>
-          {p.name}
+          {p.display.program && <span className="block text-xs text-blue-700">{p.display.program}</span>}
+          {p.display.vertical}
         </button>
       </div>
       <div className="text-right"><StatusBadge status={p.status} /></div>
@@ -229,7 +232,7 @@ const ProjectsSection = forwardRef<ProjectsSectionHandle, ProjectsSectionProps>(
         </div>
         <MultiSelect label="Status" choices={Object.entries(PROJECT_STATUSES).map(([id,status])=>({id,label:status.label}))} selected={statuses} onChange={setStatuses}/>
         <MultiSelect label="Clients" choices={[...clients.map(c=>({id:c.id,label:c.name})),{id:'none',label:'No client'}]} selected={selectedClients} onChange={setSelectedClients}/>
-        <MultiSelect label="Projects" choices={projects.filter(p=>!p.is_change_order).map(p=>({id:p.id,label:p.name}))} selected={selectedProjects} onChange={setSelectedProjects}/>
+        <MultiSelect label="Projects" choices={projects.filter(p=>!p.is_change_order).map(p=>({id:p.id,label:adminProject(p.client_id,p.name || '').label}))} selected={selectedProjects} onChange={setSelectedProjects}/>
         <MultiSelect label="Billing model" choices={[{id:'time_and_materials',label:'T&M'},{id:'lump_sum',label:'Monthly fee'}]} selected={models} onChange={setModels}/>
         <button onClick={onAddProject}
           className="ml-auto flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-sm font-semibold text-white transition-all hover:-translate-y-px"

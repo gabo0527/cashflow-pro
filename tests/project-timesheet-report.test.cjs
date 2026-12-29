@@ -1,5 +1,5 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm'),ts=require('typescript');
-function load(file,mocks={}){const module={exports:{}},filename=path.join(__dirname,'..',file),source=ts.transpileModule(fs.readFileSync(filename,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020,jsx:ts.JsxEmit.React,esModuleInterop:true}}).outputText;vm.runInThisContext(`(function(require,module,exports){${source}\n})`,{filename})(name=>Object.hasOwn(mocks,name)?mocks[name]:require(name),module,module.exports);return module.exports}
+function load(file,mocks={}){const module={exports:{}},filename=path.join(__dirname,'..',file),source=ts.transpileModule(fs.readFileSync(filename,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020,jsx:ts.JsxEmit.React,esModuleInterop:true}}).outputText;vm.runInThisContext(`(function(require,module,exports){${source}\n})`,{filename})(name=>name==='@/components/projects/AdminPrograms'?load('src/components/projects/AdminPrograms.tsx'):Object.hasOwn(mocks,name)?mocks[name]:require(name),module,module.exports);return module.exports}
 const base=load('src/lib/resource-report.ts'),lib=load('src/lib/project-timesheet-report.ts',{'./resource-report':base});
 const resources=[{id:'a',label:'Ana López'},{id:'b',label:'Bea'},{id:'c',label:'Assigned, no hours'}];
 const entries=[['e1','2026-09-30',3,'a','Prior month'],['e2','2026-10-01',8,'a','Earlier work'],['e3','2026-10-26',6,'a','Reviewed dependencies.'],['e4','2026-10-27',4,'a','Reviewed dependencies.'],['e5','2026-10-29',5,'b',null]].map(([id,date,hours,person,notes])=>({id,date,hours,team_member_id:person,team_member_name:resources.find(r=>r.id===person).label,project_id:'p',project_name:'Remington',client_name:'Point One',notes,bill_rate:98765,cost_rate:54321}));
@@ -78,3 +78,49 @@ test('date-range controls expose both boundaries; Month resets to that month and
  await act(async()=>byLabel('Report to').props.onChange({target:{value:'2999-01-01'}}));assert.equal(download().props.disabled,true);
  }finally{await act(async()=>tree.unmount())}
 });
+
+test('Blackbird admin aliases are scoped, reversible for CSV and cover all four programs',()=>{
+ const {adminProject,blackbirdId}=load('src/components/projects/AdminPrograms.tsx')
+ for(const [raw,group,vertical] of [
+  ['Anthropic - Cost','Project North','BOLT - Cost'],
+  ['BOLT - Procurement','Project North','BOLT - Procurement'],
+  ['CAN-1 - Procurement (Historical)','Project Atmosphere'],
+  ['P9 - Panthalessa - Schedule & Construction','Project Panthalessa'],
+  ['Nebious Nuevo Leon MX - SSD','Nebius'],['Nebius - SSD','Nebius'],
+  ['BBD 1.5GW Site Estimate',''],['CAN-10 - Cost','']
+ ]){
+  const display=adminProject(blackbirdId,raw)
+  assert.equal(display.program,group)
+  assert.equal(display.vertical,vertical||raw)
+  assert.deepEqual(adminProject(blackbirdId,display.label),display)
+  assert.equal(adminProject('another-client',raw).label,raw)
+ }
+})
+test('Blackbird report groups only hours in range and supports program and vertical selection',async()=>{
+ const React=require('react'),{create,act}=require('react-test-renderer')
+ const {adminProject,blackbirdId}=load('src/components/projects/AdminPrograms.tsx')
+ const Builder=load('src/components/time-tracking/ProjectTimesheetReportBuilder.tsx',{'@/lib/resource-report':base,'@/lib/project-timesheet-report':lib,'@/lib/supabase':{supabase:{}},'lucide-react':{Download:()=>null,RefreshCw:()=>null,X:()=>null}}).default
+ const projects=['Anthropic - Cost','Anthropic - Procurement','CAN-1 - Cost','Nebious Nuevo Leon MX - SSD','BBD 1.5GW Site Estimate'].map((name,i)=>({id:String(i),label:adminProject(blackbirdId,name).label}))
+ const budgetProjects=projects.map(p=>({id:p.id,name:p.label,client:'BLACKBIRD',clientId:blackbirdId}))
+ const data=projects.map((p,i)=>({...entries[i===3?0:2],id:p.id,project_id:p.id,project_name:p.label,client_name:'BLACKBIRD',hours:i+1}))
+ let tree,advanced
+ await act(async()=>{tree=create(React.createElement(Builder,{entries:data,projects,budgetProjects,resources,initialProjects:projects.map(p=>p.id),initialResources:['a','b'],logo:'<svg/>',onClose(){},onAdvanced:(ids,people)=>{advanced=[ids,people]}}),{createNodeMock:()=>({showModal(){}})})})
+ const find=label=>tree.root.findByProps({'aria-label':label})
+ const click=label=>act(async()=>find(label).props.onClick())
+ try{
+  await act(async()=>find('Report week').props.onChange({target:{value:'2026-10-28'}}))
+  assert.equal(tree.root.findAllByProps({'aria-label':'Nebius'}).length,0)
+  assert.ok(find('Other projects'))
+  await click('Only Project North')
+  assert.equal(tree.root.findAllByProps({'aria-label':'Weekly hours'}).length,2)
+  assert.equal(find('Include project CAN-1 - Cost').props.checked,false)
+  await click('Select Project Atmosphere')
+  await act(async()=>find('Include project BOLT - Procurement').props.onChange({target:{checked:false}}))
+  assert.equal(tree.root.findAllByProps({'aria-label':'Weekly hours'}).length,2)
+  await act(async()=>tree.root.findAllByType('button').find(b=>b.children.includes('Program / role report')).props.onClick())
+  assert.deepEqual(advanced,[['0','2'],['a']])
+  await click('Clear Project Atmosphere')
+  assert.equal(tree.root.findAllByProps({'aria-label':'Weekly hours'}).length,1)
+  assert.doesNotMatch(JSON.stringify(tree.toJSON()),/Anthropic/)
+ }finally{await act(async()=>tree.unmount())}
+})
