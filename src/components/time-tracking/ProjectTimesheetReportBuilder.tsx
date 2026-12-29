@@ -62,6 +62,14 @@ export default function ProjectTimesheetReportBuilder({entries,projects,resource
     if(!period||!through)return null
     try{return reportContexts.map(c=>buildProjectTimesheetReport({entries,projectId:c.project.id,project:c.project.label,client,resources:c.choices,selectedResources:c.chosen,excluded,from:historyStart,through,detailScope:scope,title:title.trim()||'Project timesheet report',sections,...(includeBudgets.includes(c.project.id)&&c.all&&c.budget?{budget:c.budget}:{})}))}catch{return null}
   },[entries,reportContexts,client,excluded,historyStart,through,scope,title,sections,includeBudgets,!!period])
+  // Use the same post-exclusion rows as the preview and PDF, across all verticals.
+  const hoursByPerson = new Map<string, number>()
+  for (const report of reports ?? []) {
+    for (const row of report.hours) {
+      hoursByPerson.set(row.id, (hoursByPerson.get(row.id) ?? 0) + row.total)
+    }
+  }
+  const totalHours = Array.from(hoursByPerson.values()).reduce((sum, hours) => sum + hours, 0)
   const currentRows=reports?.flatMap(r=>r.summaries) || []
   const missing=sections.summary?currentRows.filter(r=>r.notes.length&&!summaries[r.key]?.trim()):[]
   const candidates=entries.map((e,i)=>({e,key:reportEntryKey(e,i)})).filter(({e})=>selectedProjects.some(p=>p.id===e.project_id)&&chosen.includes(e.team_member_id)&&e.date>=historyStart&&e.date<=through&&Number(e.hours)>0&&(scope==='period'||e.date>=mondayOf(through)))
@@ -126,10 +134,34 @@ export default function ProjectTimesheetReportBuilder({entries,projects,resource
       {clientId === blackbirdId && clientProjects.length > 0
         ? <ProgramPicker choices={clientProjects} selected={projectIds} onChange={ids=>chooseProjects(ids)}/>
         : <div aria-label="Client projects"><div className="flex justify-between gap-4 text-xs text-slate-500 mb-2"><span>Projects for {client}</span><div className="flex gap-3"><button onClick={()=>chooseProjects(clientProjects.map(p=>p.id))} className="text-blue-700">Select all projects</button><button onClick={()=>chooseProjects([])}>Clear projects</button></div></div><div className="flex gap-2 flex-wrap">{clientProjects.map(p=><label key={p.id} className={`flex items-center gap-2 px-3 py-2 border rounded-md text-sm ${projectIds.includes(p.id)?'border-blue-400 bg-blue-50':'border-slate-200'}`}><input type="checkbox" aria-label={`Include project ${p.label}`} checked={projectIds.includes(p.id)} onChange={e=>chooseProjects(e.target.checked?[...projectIds,p.id]:projectIds.filter(id=>id!==p.id))}/>{p.label}</label>)}</div></div>}
-      <div><div className="flex justify-between gap-4 text-xs text-slate-500 mb-2"><span>Contractors in selected projects</span><div className="flex gap-3"><button onClick={()=>setResources(choices.map(r=>r.id))} className="text-blue-700">Select all contractors</button><button onClick={()=>setResources([])}>Clear contractors</button></div></div><div className="flex gap-2 flex-wrap">{choices.map(r=><label key={r.id} className={`flex items-center gap-2 px-3 py-2 border rounded-md text-sm ${chosen.includes(r.id)?'border-blue-400 bg-blue-50':'border-slate-200'}`}><input type="checkbox" aria-label={`Include contractor ${r.label}`} checked={chosen.includes(r.id)} onChange={e=>setResources(e.target.checked?[...selectedResources,r.id]:selectedResources.filter(id=>id!==r.id))}/>{r.label}</label>)}{!choices.length&&<p className="text-sm text-slate-500">No contractors with reported hours in the selected projects.</p>}</div></div>
+      <div>
+        <div className="flex flex-wrap justify-between gap-2 text-xs text-slate-500 mb-2">
+          <span>Contractors in selected projects</span>
+          <div className="flex gap-3">
+            <button onClick={()=>setResources(choices.map(r=>r.id))} className="text-blue-700">Select all contractors</button>
+            <button onClick={()=>setResources([])}>Clear contractors</button>
+          </div>
+        </div>
+        <div className="flex gap-2 flex-wrap">
+          {period && <div className="flex items-center gap-3 rounded-md bg-slate-900 text-white px-3 py-2 text-sm">
+            Grand total <strong className="tabular-nums" aria-label="Selected hours">{reports ? hoursLabel(totalHours) + ' hrs' : '—'}</strong>
+          </div>}
+          {choices.map(r => {
+            const included = chosen.includes(r.id)
+            return <label key={r.id} className={`flex items-center gap-2 px-3 py-2 border rounded-md text-sm ${included?'border-blue-400 bg-blue-50':'border-slate-200'}`}>
+              <input type="checkbox" aria-label={`Include contractor ${r.label}`} checked={included}
+                onChange={e=>setResources(e.target.checked?[...selectedResources,r.id]:selectedResources.filter(id=>id!==r.id))}/>
+              {r.label}
+              {included && reports && <strong className="tabular-nums text-blue-900 border-l border-blue-200 pl-2"
+                aria-label={`Hours for ${r.label}`}>{hoursLabel(hoursByPerson.get(r.id) ?? 0)} hrs</strong>}
+            </label>
+          })}
+          {!choices.length&&<p className="text-sm text-slate-500">No contractors with reported hours in the selected projects.</p>}
+        </div>
+      </div>
       <div className="flex gap-x-6 gap-y-2 flex-wrap text-sm">{([['hours','Weekly hours table'],['summary','Current-week summary'],['originals','Original descriptions']] as const).map(([key,label])=><label key={key} className="flex items-center gap-2"><input type="checkbox" checked={sections[key]} onChange={e=>setSections({...sections,[key]:e.target.checked})}/>{label}</label>)}{eligible.map(c=><label key={c.project.id} className="flex items-center gap-2"><input aria-label={selectedProjects.length===1?"Include Budget used (%)":`Include Budget used (%) for ${c.project.label}`} type="checkbox" checked={includeBudgets.includes(c.project.id)} onChange={e=>setIncludeBudgets(e.target.checked?[...includeBudgets,c.project.id]:includeBudgets.filter(id=>id!==c.project.id))}/>Budget used (%) {selectedProjects.length>1&&`· ${c.project.label}`}</label>)}</div>
       <div className="grid sm:grid-cols-2 gap-4"><label className="text-xs text-slate-500">Original entries<select aria-label="Original entries" value={scope} onChange={e=>setScope(e.target.value as 'week'|'period')} className={field}><option value="week">Current report week</option><option value="period">Entire hours period</option></select></label><label className="text-xs text-slate-500">Report title<input aria-label="Report title" maxLength={120} value={title} onChange={e=>setTitle(e.target.value)} className={field}/></label></div>
-      <div className="flex flex-wrap gap-3 items-center justify-between pt-3 border-t border-slate-200"><p aria-live="polite" className="text-xs text-slate-500">{selectedProjects.length} projects · {chosen.length} contractors · {hoursLabel(reports?.reduce((total,report)=>total+report.hours.reduce((s,r)=>s+r.total,0),0)||0)} hours in period{reports&&` · ${reports.reduce((n,r)=>n+r.excludedCount,0)} entries excluded`}</p><div className="flex gap-4 text-xs"><button className="text-blue-700" onClick={()=>setReview(!review)}>{review?'Close entry selection':`Review ${candidates.length} entries`}</button><button className="text-slate-500" onClick={()=>onAdvanced(selectedProjects.map(p=>p.id),chosen)}>Program / role report</button></div></div>
+      <div className="flex flex-wrap gap-3 items-center justify-between pt-3 border-t border-slate-200"><p aria-live="polite" className="text-xs text-slate-500">{selectedProjects.length} projects · {chosen.length} contractors · {reports ? hoursLabel(totalHours) : '—'} hours in period{reports&&` · ${reports.reduce((n,r)=>n+r.excludedCount,0)} entries excluded`}</p><div className="flex gap-4 text-xs"><button className="text-blue-700" onClick={()=>setReview(!review)}>{review?'Close entry selection':`Review ${candidates.length} entries`}</button><button className="text-slate-500" onClick={()=>onAdvanced(selectedProjects.map(p=>p.id),chosen)}>Program / role report</button></div></div>
       {includeBudgets.length>0&&<p className="text-xs text-slate-500">Budget used (%) is shown separately for each selected project and covers all its contractors. Entry exclusions do not change this whole-project percentage. No amounts are exported.</p>}
       {contexts.some(c=>c.budget&&!c.all)&&<p className="text-xs text-slate-500">Select all contractors associated with a project to make its Budget used (%) available.</p>}
       {budgetBlocked&&<p role="alert" className="text-sm text-amber-700">Budget used (%) is unavailable because billable entries have missing rates. Update project setup or deselect Budget before exporting.</p>}
