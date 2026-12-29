@@ -27,13 +27,28 @@ test('client selection scopes projects and contractors; all, subset and empty se
  await act(async()=>button('Select all projects').props.onClick());
  assert.equal(tree.root.findAllByProps({'aria-label':'Include project Assigned site, no hours'}).length,0);
  assert.equal(tree.root.findAllByProps({'aria-label':'Weekly hours'}).length,2);
+ const hours=label=>byLabel(label).children.join('')
+ assert.equal(hours('Hours for Ana López'),'10 hrs')
+ assert.equal(hours('Hours for Bea'),'12 hrs')
+ assert.equal(hours('Selected hours'),'22 hrs')
+ await act(async()=>button('Review 4 entries').props.onClick())
+ const entry=()=>tree.root.findAllByType('input').find(i=>i.props['aria-label']?.startsWith('Include entry Bea 2026-10-26'))
+ await act(async()=>entry().props.onChange({target:{checked:false}}))
+ assert.equal(hours('Hours for Bea'),'5 hrs')
+ assert.equal(hours('Selected hours'),'15 hrs')
+ await act(async()=>entry().props.onChange({target:{checked:true}}))
+ assert.equal(hours('Selected hours'),'22 hrs')
  const areas=tree.root.findAllByType('textarea');assert.deepEqual(areas.map(a=>a.props['data-project']).sort(),['Raleigh','Remington']);
  await act(async()=>button('Draft current-week summaries').props.onClick());assert.equal(requests.flatMap(r=>r.lines).length,2);assert.ok(!JSON.stringify(requests).includes('AMB work'));assert.ok(!JSON.stringify(requests).includes('Earlier work'));
  await act(async()=>byLabel('Include Budget used (%) for Remington').props.onChange({target:{checked:true}}));await act(async()=>byLabel('Include Budget used (%) for Raleigh').props.onChange({target:{checked:true}}));assert.equal(tree.root.findAllByProps({'aria-label':'Budget used (%)'}).length,2);
  await act(async()=>byLabel('Include contractor Ana López').props.onChange({target:{checked:false}}));assert.equal(tree.root.findAllByProps({'aria-label':'Include Budget used (%) for Remington'}).length,0);assert.equal(byLabel('Include Budget used (%) for Raleigh').props.checked,true);assert.equal(tree.root.findAllByProps({'aria-label':'Budget used (%)'}).length,1);
+ assert.equal(hours('Selected hours'),'12 hrs')
+ assert.equal(tree.root.findAllByProps({'aria-label':'Hours for Ana López'}).length,0)
  await act(async()=>byLabel('Include project Raleigh').props.onChange({target:{checked:false}}));assert.equal(tree.root.findAllByProps({'aria-label':'Weekly hours'}).length,1);assert.ok(!tree.root.findAllByType('textarea').some(t=>t.props['data-project']==='Raleigh'));
+ assert.equal(hours('Selected hours'),'5 hrs')
  await act(async()=>byLabel('Report client').props.onChange({target:{value:'amb'}}));assert.equal(tree.root.findAllByProps({'aria-label':'Include project Remington'}).length,0);assert.equal(byLabel('Include project Infrapartners').props.checked,true);assert.equal(byLabel('Include contractor Dan').props.checked,true);assert.equal(tree.root.findAllByProps({'aria-label':'Weekly hours'}).length,1);
  await act(async()=>button('Clear projects').props.onClick());assert.equal(tree.root.findAllByProps({'aria-label':'Weekly hours'}).length,0);assert.equal(button('Download PDF').props.disabled,true);
+ assert.equal(hours('Selected hours'),'0 hrs')
  await act(async()=>tree.unmount());
  }finally{global.fetch=original;if(tree)tree.unmount()}
 });
