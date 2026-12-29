@@ -733,6 +733,17 @@ export default function TimeTrackingPage() {
   const [selectedProjectIds,setSelectedProjectIds] = useState<string[]|null>(null)
   const selectedProject = selectedProjectIds?.length===1?selectedProjectIds[0]:'all'
   const setSelectedProject = (value:string)=>setSelectedProjectIds(value==='all'?null:[value])
+  const changeClient = (clientId: string) => {
+    setSelectedClient(clientId)
+    setSelectedProjectIds(null)
+  }
+  const projectChoices = useMemo(() => projects
+    .filter(p => selectedClient === 'all' || p.client_id === selectedClient)
+    .map(p => ({ id: p.id, label: p.name })), [projects, selectedClient])
+  const visibleProjectIds = selectedProjectIds ?? projectChoices.map(p => p.id)
+  const projectPicker = projectChoices.length
+    ? <MultiSelect label="Projects" choices={projectChoices} selected={visibleProjectIds} onChange={setSelectedProjectIds}/>
+    : <span className="text-xs text-gray-500">No projects</span>
   const [ttSearch, setTtSearch] = useState('')
   const [trendsMetric, setTrendsMetric] = useState<'both' | 'hours' | 'rev'>('both')
   const [hiddenTrendClients, setHiddenTrendClients] = useState<Set<string>>(new Set())
@@ -1688,9 +1699,9 @@ ${parts.join('')}
 
       {showResourceReport && <ResourceReportBuilder
         entries={entries.map((e): ResourceSubmission => ({ id: e.id, date: e.date, hours: e.hours, team_member_id: e.team_member_id, team_member_name: e.team_member_name, project_id: e.project_id, project_name: e.project_name, client_name: e.client_name, notes: e.notes }))}
-        projects={projects.map(p => ({ id: p.id, label: p.name }))}
+        projects={projectChoices}
         resources={teamMembers.map(m => ({ id: m.id, label: m.name }))}
-        initialProjects={selectedProjectIds ?? projects.filter(p => selectedClient === 'all' || p.client_id === selectedClient).map(p => p.id)}
+        initialProjects={visibleProjectIds}
         initialResources={selectedEmployeeIds ?? teamMembers.map(m => m.id)}
         projectResources={assignments.filter(a => (a as any).is_active !== false).map(a => ({project_id:a.project_id,team_member_id:a.team_member_id}))}
         budgetReferences={projects.flatMap(p => getProjectPhases(p,projectTerms).filter(ph=>ph.terms==='tm_nte' && Number(ph.nte_amount)>0).map(ph=>({projectId:p.id,start:ph.effective_start,end:ph.effective_end,amount:Number(ph.nte_amount),cadence:ph.budget_cadence || 'monthly'})))}
@@ -1743,16 +1754,16 @@ ${parts.join('')}
           {datePreset==='billing_cycle' && <label className="text-xs text-gray-500">Period ending in<input aria-label="Billing closing month" type="month" value={billingClosingMonth} onChange={e=>e.target.value && setBillingClosingMonth(e.target.value)} className="block border rounded p-1" /></label>}
           {/* Pill selects */}
           <div className="relative">
-            <select value={selectedClient} onChange={(e) => setSelectedClient(e.target.value)} className={`appearance-none pl-3.5 pr-8 py-2 bg-white border rounded-xl text-sm hover:border-blue-300 focus:outline-none focus:ring-2 focus:ring-blue-500/15 transition-colors cursor-pointer ${selectedClient !== 'all' ? 'border-blue-400 text-gray-900' : 'border-gray-200 text-gray-700'}`}>
+            <select value={selectedClient} onChange={(e) => changeClient(e.target.value)} className={`appearance-none pl-3.5 pr-8 py-2 bg-white border rounded-xl text-sm hover:border-blue-300 focus:outline-none focus:ring-2 focus:ring-blue-500/15 transition-colors cursor-pointer ${selectedClient !== 'all' ? 'border-blue-400 text-gray-900' : 'border-gray-200 text-gray-700'}`}>
               <option value="all">All Clients</option>
               {clients.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
             </select>
             <ChevronDown size={13} className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none" />
           </div>
           <MultiSelect label="Employees" choices={teamMembers.map(t=>({id:t.id,label:t.name}))} selected={selectedEmployeeIds??teamMembers.map(t=>t.id)} onChange={setSelectedEmployeeIds}/>
-          <MultiSelect label="Projects" choices={projects.map(p=>({id:p.id,label:p.name}))} selected={selectedProjectIds??projects.map(p=>p.id)} onChange={setSelectedProjectIds}/>
+          {projectPicker}
           {(selectedClient !== 'all' || selectedEmployeeIds !== null || selectedProjectIds !== null || ttSearch) && (
-            <button onClick={() => { setSelectedClient('all'); setSelectedEmployee('all'); setSelectedProject('all'); setTtSearch('') }} className={`flex items-center gap-1 px-3 py-2 text-sm ${THEME.textMuted} hover:text-gray-900 transition-colors`}><X size={14} />Clear</button>
+            <button onClick={() => { changeClient('all'); setSelectedEmployee('all'); setTtSearch('') }} className={`flex items-center gap-1 px-3 py-2 text-sm ${THEME.textMuted} hover:text-gray-900 transition-colors`}><X size={14} />Clear</button>
           )}
         </div>
         <span className={`block mt-2 px-1 text-xs ${THEME.textMuted} tabular-nums`}>{formatDate(dateRange.start)} — {formatDate(dateRange.end)} · {selectedEmployeeIds===null?'All employees':`${selectedEmployeeIds.length} employees`} · {selectedProjectIds===null?'All projects':`${selectedProjectIds.length} projects`}</span>
@@ -2262,11 +2273,11 @@ ${parts.join('')}
               <span className="font-medium text-gray-500">Filter:</span>
             </div>
             <MultiSelect label="Employees" choices={teamMembers.map(t=>({id:t.id,label:t.name}))} selected={selectedEmployeeIds??teamMembers.map(t=>t.id)} onChange={setSelectedEmployeeIds}/>
-            <select value={selectedClient} onChange={e=>setSelectedClient(e.target.value)} className="px-3 py-2 bg-white border border-gray-200 rounded-lg text-xs"><option value="all">All clients</option>{clients.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select>
-            <MultiSelect label="Projects" choices={projects.map(p=>({id:p.id,label:p.name}))} selected={selectedProjectIds??projects.map(p=>p.id)} onChange={setSelectedProjectIds}/>
+            <select value={selectedClient} onChange={e=>changeClient(e.target.value)} className="px-3 py-2 bg-white border border-gray-200 rounded-lg text-xs"><option value="all">All clients</option>{clients.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select>
+            {projectPicker}
             {(selectedClient !== 'all' || selectedEmployeeIds!==null || selectedProjectIds!==null) && (
               <>
-                <button onClick={() => { setSelectedClient('all'); setSelectedEmployee('all'); setSelectedProject('all') }} className="flex items-center gap-1 px-2 py-1 text-xs text-gray-500 hover:text-gray-900 transition-colors">
+                <button onClick={() => { changeClient('all'); setSelectedEmployee('all') }} className="flex items-center gap-1 px-2 py-1 text-xs text-gray-500 hover:text-gray-900 transition-colors">
                   <X size={12} />Clear all
                 </button>
                 <div className="h-4 w-px bg-gray-100" />
@@ -2280,7 +2291,7 @@ ${parts.join('')}
                   {selectedClient !== 'all' && (
                     <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-blue-50 text-blue-700 rounded text-xs border border-blue-200">
                       <Building2 size={10} />{clients.find(c => c.id === selectedClient)?.name}
-                      <button onClick={() => setSelectedClient('all')} className="ml-0.5 hover:text-gray-900"><X size={10} /></button>
+                      <button onClick={() => changeClient('all')} className="ml-0.5 hover:text-gray-900"><X size={10} /></button>
                     </span>
                   )}
                   {selectedProject !== 'all' && (
