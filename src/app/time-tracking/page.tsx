@@ -1,4 +1,5 @@
 'use client'
+import { adminProject, blackbirdId, ProgramPicker } from '@/components/projects/AdminPrograms'
 
 import PageHeader from '@/components/workspace/PageHeader'
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react'
@@ -739,10 +740,12 @@ export default function TimeTrackingPage() {
   }
   const projectChoices = useMemo(() => projects
     .filter(p => selectedClient === 'all' || p.client_id === selectedClient)
-    .map(p => ({ id: p.id, label: p.name })), [projects, selectedClient])
+    .map(p => ({ id: p.id, label: p.name, clientId: p.client_id })), [projects, selectedClient])
   const visibleProjectIds = selectedProjectIds ?? projectChoices.map(p => p.id)
   const projectPicker = projectChoices.length
-    ? <MultiSelect label="Projects" choices={projectChoices} selected={visibleProjectIds} onChange={setSelectedProjectIds}/>
+    ? selectedClient === blackbirdId
+      ? <ProgramPicker dropdown choices={projectChoices} selected={visibleProjectIds} onChange={setSelectedProjectIds}/>
+      : <MultiSelect label="Projects" choices={projectChoices} selected={visibleProjectIds} onChange={setSelectedProjectIds}/>
     : <span className="text-xs text-gray-500">No projects</span>
   const [ttSearch, setTtSearch] = useState('')
   const [trendsMetric, setTrendsMetric] = useState<'both' | 'hours' | 'rev'>('both')
@@ -813,7 +816,7 @@ export default function TimeTrackingPage() {
         ])
         setProjectTerms(termsRes.data || [])
 
-        const projectMap: Record<string, any> = {}; (projRes.data || []).forEach((p: any) => { projectMap[p.id] = p })
+        const projectMap: Record<string, any> = {}; (projRes.data || []).forEach((p: any) => { projectMap[p.id] = { ...p, name: adminProject(p.client_id, p.name || '').label } })
         const clientMap: Record<string, any> = {}; (clientRes.data || []).forEach((c: any) => { clientMap[c.id] = c })
         const teamMemberMap: Record<string, any> = {}; (teamRes.data || []).forEach((t: any) => { teamMemberMap[t.id] = t })
 
@@ -895,7 +898,7 @@ export default function TimeTrackingPage() {
         })
 
         setTeamMembers((teamRes.data || []).map((t: any) => ({ id: t.id, name: t.name || '', email: t.email || '', status: t.status || 'active', employment_type: t.employment_type || 'contractor', cost_type: t.cost_type || 'hourly', cost_amount: t.cost_amount || 0, baseline_hours: t.baseline_hours || 172 })))
-        setProjects((projRes.data || []).map((p: any) => ({ ...p, id: p.id, name: p.name || '', client: p.client || '', client_id: p.client_id || '', bill_rate: p.bill_rate || 0, budget_type: p.budget_type || p.contract_type || '', billing_model: p.billing_model || 'per_resource', fixed_amount: p.fixed_amount || 0 })))
+        setProjects((projRes.data || []).map((p: any) => ({ ...p, id: p.id, name: projectMap[p.id].name, client: p.client || '', client_id: p.client_id || '', bill_rate: p.bill_rate || 0, budget_type: p.budget_type || p.contract_type || '', billing_model: p.billing_model || 'per_resource', fixed_amount: p.fixed_amount || 0 })))
         setClients((clientRes.data || []).map((c: any) => ({ id: c.id, name: c.name || '' })))
         setAssignments(assignRes.data || [])
         setBillRates(billRatesRes.data || [])
@@ -1442,9 +1445,10 @@ export default function TimeTrackingPage() {
   const billingCmp = (a: { name: string; totalRevenue: number }, b: { name: string; totalRevenue: number }) => billingSort === 'az' ? a.name.localeCompare(b.name) : b.totalRevenue - a.totalRevenue
 
   const exportToCSV = () => {
-    const headers = ['Date', 'Employee', 'Client', 'Project', 'Actual Hours', 'Billable Hours', 'Bill Rate', 'Hourly Revenue', 'Notes']
+    const headers = ['Date', 'Employee', 'Client', 'Program', 'Project', 'Actual Hours', 'Billable Hours', 'Bill Rate', 'Hourly Revenue', 'Notes']
     const rows = costAdjustedEntries.map(e => [
-      e.date, e.team_member_name, e.client_name, e.project_name, e.hours, e.billable_hours,
+      e.date, e.team_member_name, e.client_name, adminProject(e.client_id, e.project_name).program,
+      adminProject(e.client_id, e.project_name).vertical, e.hours, e.billable_hours,
       e.bill_rate, (e.is_billable ? e.billable_hours * e.bill_rate : 0).toFixed(2), e.notes || ''
     ])
     const csv = [headers.join(','), ...rows.map(row => row.map(cell => `"${String(cell).replace(/"/g, '""')}"`).join(','))].join('\n')

@@ -1,5 +1,5 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm'),ts=require('typescript');
-function load(file,mocks={}){const module={exports:{}},filename=path.join(__dirname,'..',file),source=ts.transpileModule(fs.readFileSync(filename,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020,jsx:ts.JsxEmit.React,esModuleInterop:true}}).outputText;vm.runInThisContext(`(function(require,module,exports){${source}\n})`,{filename})(name=>Object.hasOwn(mocks,name)?mocks[name]:require(name),module,module.exports);return module.exports}
+function load(file,mocks={}){const module={exports:{}},filename=path.join(__dirname,'..',file),source=ts.transpileModule(fs.readFileSync(filename,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020,jsx:ts.JsxEmit.React,esModuleInterop:true}}).outputText;vm.runInThisContext(`(function(require,module,exports){${source}\n})`,{filename})(name=>name==='@/components/projects/AdminPrograms'?load('src/components/projects/AdminPrograms.tsx'):Object.hasOwn(mocks,name)?mocks[name]:require(name),module,module.exports);return module.exports}
 const base=load('src/lib/resource-report.ts'),lib=load('src/lib/project-timesheet-report.ts',{'./resource-report':base});
 const resources=[{id:'a',label:'Ana López'},{id:'b',label:'Bea'},{id:'c',label:'Assigned, no hours'}];
 const entries=[['e1','2026-09-30',3,'a','Prior month'],['e2','2026-10-01',8,'a','Earlier work'],['e3','2026-10-26',6,'a','Reviewed dependencies.'],['e4','2026-10-27',4,'a','Reviewed dependencies.'],['e5','2026-10-29',5,'b',null]].map(([id,date,hours,person,notes])=>({id,date,hours,team_member_id:person,team_member_name:resources.find(r=>r.id===person).label,project_id:'p',project_name:'Remington',client_name:'Point One',notes,bill_rate:98765,cost_rate:54321}));
@@ -9,7 +9,7 @@ test('entry exclusions update hours, current summary revision and raw detail tog
 test('Budget is absent until opted in and can never enter a report with a subset of project contractors',()=>{const budget={percent:35,from:'2026-10-01',through:'2026-10-31',cadence:'monthly'};assert.equal(lib.buildProjectTimesheetReport(options).budget,undefined);assert.equal(lib.buildProjectTimesheetReport({...options,budget}).budget.percent,35);assert.equal(lib.buildProjectTimesheetReport({...options,budget,selectedResources:['a','b']}).budget,undefined);assert.equal(lib.buildProjectTimesheetReport({...options,budget,selectedResources:[]}).budget,undefined)});
 test('Budget uses all project billable work within its phase and cadence, flags missing rates, permits overrun',()=>{const refs=[{projectId:'p',start:'2026-09-01',end:null,amount:1000,cadence:'monthly'}],sources=[{projectId:'p',date:'2026-09-30',billable:true,hours:10,rate:100},{projectId:'p',date:'2026-10-20',billable:true,hours:12,rate:100},{projectId:'q',date:'2026-10-20',billable:true,hours:10,rate:100}];assert.equal(lib.projectBudgetUsed(sources,refs,'p','2026-10-31').percent,120);assert.ok(Math.abs(lib.projectBudgetUsed(sources,[{...refs[0],cadence:'overall'}],'p','2026-10-31').percent-220)<1e-9);assert.equal(lib.projectBudgetUsed([...sources,{...sources[1],rate:0}],refs,'p','2026-10-31').percent,null);assert.equal(lib.projectBudgetUsed(sources,[],'p','2026-10-31'),undefined)});
 test('period validation rejects invalid dates and overlong history',()=>{assert.equal(lib.reportPeriod('week','2026-02-30'),null);assert.equal(lib.reportPeriod('month','2026-13'),null);assert.equal(lib.reportPeriod('month','2028-02').end,'2028-02-29');assert.throws(()=>lib.buildProjectTimesheetReport({...options,from:'2026-02-30'}));assert.throws(()=>lib.buildProjectTimesheetReport({...options,from:'2024-01-01'}))});
-test('deselecting a contractor hides and clears Budget; selecting everyone again requires opting in',async()=>{const React=require('react'),{create,act}=require('react-test-renderer');const builder=load('src/components/time-tracking/ProjectTimesheetReportBuilder.tsx',{'@/lib/resource-report':base,'@/lib/project-timesheet-report':lib,'@/lib/supabase':{supabase:{}},'lucide-react':{Download:()=>null,RefreshCw:()=>null,X:()=>null}}).default;let tree;await act(async()=>{tree=create(React.createElement(builder,{entries,projects:[{id:'p',label:'Remington'}],resources,initialProjects:['p'],initialResources:['a','b','c'],projectResources:resources.map(r=>({project_id:'p',team_member_id:r.id})),budgetReferences:[{projectId:'p',start:'2020-01-01',end:null,amount:1000,cadence:'monthly'}],budgetSources:[],logo:'<svg></svg>',onClose(){},onAdvanced(){}}),{createNodeMock:()=>({showModal(){}})})});const budget=()=>tree.root.findAllByProps({'aria-label':'Include Budget used (%)'});assert.equal(budget().length,1);await act(async()=>budget()[0].props.onChange({target:{checked:true}}));assert.equal(tree.root.findAllByProps({'aria-label':'Budget used (%)'}).length,1);await act(async()=>tree.root.findByProps({'aria-label':'Include contractor Assigned, no hours'}).props.onChange({target:{checked:false}}));assert.equal(budget().length,0);assert.equal(tree.root.findAllByProps({'aria-label':'Budget used (%)'}).length,0);await act(async()=>tree.root.findByProps({'aria-label':'Include contractor Assigned, no hours'}).props.onChange({target:{checked:true}}));assert.equal(budget()[0].props.checked,false);await act(async()=>tree.unmount())});
+test('deselecting a contractor hides and clears Budget; selecting everyone again requires opting in',async()=>{const React=require('react'),{create,act}=require('react-test-renderer');const builder=load('src/components/time-tracking/ProjectTimesheetReportBuilder.tsx',{'@/lib/resource-report':base,'@/lib/project-timesheet-report':lib,'@/lib/supabase':{supabase:{}},'lucide-react':{Download:()=>null,RefreshCw:()=>null,X:()=>null}}).default;let tree;await act(async()=>{tree=create(React.createElement(builder,{entries,projects:[{id:'p',label:'Remington'}],resources,initialProjects:['p'],initialResources:['a','b','c'],projectResources:resources.map(r=>({project_id:'p',team_member_id:r.id})),budgetReferences:[{projectId:'p',start:'2020-01-01',end:null,amount:1000,cadence:'monthly'}],budgetSources:[],logo:'<svg></svg>',onClose(){},onAdvanced(){}}),{createNodeMock:()=>({showModal(){}})})});await act(async()=>tree.root.findByProps({'aria-label':'Report week'}).props.onChange({target:{value:'2026-10-28'}}));assert.equal(tree.root.findAllByProps({'aria-label':'Include contractor Assigned, no hours'}).length,0);const budget=()=>tree.root.findAllByProps({'aria-label':'Include Budget used (%)'});assert.equal(budget().length,1);await act(async()=>budget()[0].props.onChange({target:{checked:true}}));assert.equal(tree.root.findAllByProps({'aria-label':'Budget used (%)'}).length,1);await act(async()=>tree.root.findByProps({'aria-label':'Include contractor Bea'}).props.onChange({target:{checked:false}}));assert.equal(budget().length,0);assert.equal(tree.root.findAllByProps({'aria-label':'Budget used (%)'}).length,0);await act(async()=>tree.root.findByProps({'aria-label':'Include contractor Bea'}).props.onChange({target:{checked:true}}));assert.equal(budget()[0].props.checked,false);await act(async()=>tree.unmount())});
 test('Unicode raw descriptions paginate and the branded hours-only PDF is generated',async()=>{const exporter=load('src/lib/project-timesheet-pdf.ts',{'./resource-report':base});const long='Coordinación — revisión técnica, café, naïve, façade. '+ 'Reviewed the exact original deliverables and dependencies. '.repeat(180);const r=lib.buildProjectTimesheetReport({...options,entries:[...entries,{...entries[2],id:'long',notes:long}],budget:{percent:35,from:'2026-10-01',through:'2026-10-31',cadence:'monthly'}});const bytes=await exporter.createProjectTimesheetPDF(r,Object.fromEntries(r.summaries.map(x=>[x.key,'Coordinated project dependencies and reviewed current-week deliverables.'])),{regular:fs.readFileSync(path.join(__dirname,'../public/fonts/DejaVuSans.ttf')),bold:fs.readFileSync(path.join(__dirname,'../public/fonts/DejaVuSans-Bold.ttf'))});const pdf=await require('pdf-lib').PDFDocument.load(bytes);assert.ok(pdf.getPageCount()>=4);assert.equal(pdf.getAuthor(),'Mano CG LLC');if(process.env.REPORT_PREVIEW){fs.mkdirSync(path.dirname(process.env.REPORT_PREVIEW),{recursive:true});fs.writeFileSync(process.env.REPORT_PREVIEW,bytes)}});
 
 test('client selection scopes projects and contractors; all, subset and empty selection update every project preview',async()=>{
@@ -17,21 +17,21 @@ test('client selection scopes projects and contractors; all, subset and empty se
  const builder=load('src/components/time-tracking/ProjectTimesheetReportBuilder.tsx',{'@/lib/resource-report':base,'@/lib/project-timesheet-report':lib,'@/lib/supabase':{supabase:{auth:{getSession:async()=>({data:{session:{access_token:'token'}}})}}},'lucide-react':{Download:()=>null,RefreshCw:()=>null,X:()=>null}}).default;
  const projects=[{id:'p',label:'Remington'},{id:'q',label:'Raleigh'},{id:'empty',label:'Assigned site, no hours'},{id:'other',label:'Infrapartners'}];
  const budgetProjects=projects.map(p=>({id:p.id,name:p.label,clientId:p.id==='other'?'amb':'p1',client:p.id==='other'?'AMB':'Point One'}));
- const data=[...entries,{...entries[2],id:'q1',project_id:'q',project_name:'Raleigh',team_member_id:'b',team_member_name:'Bea',hours:7,notes:'Raleigh current-week work.'},{...entries[2],id:'amb1',project_id:'other',project_name:'Infrapartners',team_member_id:'d',team_member_name:'Dan',hours:9,notes:'AMB work stays separate.'}];
+ const data=[...entries,{...entries[0],id:'old',project_id:'empty',team_member_id:'c'},{...entries[2],id:'zero',project_id:'empty',hours:0},{...entries[2],id:'q1',project_id:'q',project_name:'Raleigh',team_member_id:'b',team_member_name:'Bea',hours:7,notes:'Raleigh current-week work.'},{...entries[2],id:'amb1',project_id:'other',project_name:'Infrapartners',team_member_id:'d',team_member_name:'Dan',hours:9,notes:'AMB work stays separate.'}];
  const original=global.fetch,requests=[];global.fetch=async(_,opts)=>{const body=JSON.parse(opts.body);requests.push(body);return {ok:true,json:async()=>({summaries:Object.fromEntries(body.lines.map(l=>[l.key,'Reviewed current-week deliverables.']))})}};
  let tree;try{
  await act(async()=>{tree=create(React.createElement(builder,{entries:data,projects,budgetProjects,resources:[...resources,{id:'d',label:'Dan'}],initialProjects:['p','other'],initialResources:['a','b','c','d'],projectResources:[{project_id:'p',team_member_id:'c'},{project_id:'empty',team_member_id:'c'}],budgetReferences:[{projectId:'p',start:'2020-01-01',end:null,amount:1000,cadence:'monthly'},{projectId:'q',start:'2020-01-01',end:null,amount:1000,cadence:'monthly'}],budgetSources:[],logo:'<svg></svg>',onClose(){},onAdvanced(){}}),{createNodeMock:()=>({showModal(){}})})});
  const byLabel=label=>tree.root.findByProps({'aria-label':label}),button=label=>tree.root.findAllByType('button').find(b=>b.children.includes(label));
  assert.equal(byLabel('Report client').props.value,'p1');assert.equal(tree.root.findAllByProps({'aria-label':'Include project Infrapartners'}).length,0);assert.equal(tree.root.findAllByProps({'aria-label':'Include contractor Dan'}).length,0);
- await act(async()=>button('Select all projects').props.onClick());
- assert.equal(byLabel('Include project Assigned site, no hours').props.checked,true);
  await act(async()=>byLabel('Report week').props.onChange({target:{value:'2026-10-28'}}));
- assert.equal(tree.root.findAllByProps({'aria-label':'Weekly hours'}).length,3);
+ await act(async()=>button('Select all projects').props.onClick());
+ assert.equal(tree.root.findAllByProps({'aria-label':'Include project Assigned site, no hours'}).length,0);
+ assert.equal(tree.root.findAllByProps({'aria-label':'Weekly hours'}).length,2);
  const areas=tree.root.findAllByType('textarea');assert.deepEqual(areas.map(a=>a.props['data-project']).sort(),['Raleigh','Remington']);
  await act(async()=>button('Draft current-week summaries').props.onClick());assert.equal(requests.flatMap(r=>r.lines).length,2);assert.ok(!JSON.stringify(requests).includes('AMB work'));assert.ok(!JSON.stringify(requests).includes('Earlier work'));
  await act(async()=>byLabel('Include Budget used (%) for Remington').props.onChange({target:{checked:true}}));await act(async()=>byLabel('Include Budget used (%) for Raleigh').props.onChange({target:{checked:true}}));assert.equal(tree.root.findAllByProps({'aria-label':'Budget used (%)'}).length,2);
  await act(async()=>byLabel('Include contractor Ana López').props.onChange({target:{checked:false}}));assert.equal(tree.root.findAllByProps({'aria-label':'Include Budget used (%) for Remington'}).length,0);assert.equal(byLabel('Include Budget used (%) for Raleigh').props.checked,true);assert.equal(tree.root.findAllByProps({'aria-label':'Budget used (%)'}).length,1);
- await act(async()=>byLabel('Include project Raleigh').props.onChange({target:{checked:false}}));assert.equal(tree.root.findAllByProps({'aria-label':'Weekly hours'}).length,2);assert.ok(!tree.root.findAllByType('textarea').some(t=>t.props['data-project']==='Raleigh'));
+ await act(async()=>byLabel('Include project Raleigh').props.onChange({target:{checked:false}}));assert.equal(tree.root.findAllByProps({'aria-label':'Weekly hours'}).length,1);assert.ok(!tree.root.findAllByType('textarea').some(t=>t.props['data-project']==='Raleigh'));
  await act(async()=>byLabel('Report client').props.onChange({target:{value:'amb'}}));assert.equal(tree.root.findAllByProps({'aria-label':'Include project Remington'}).length,0);assert.equal(byLabel('Include project Infrapartners').props.checked,true);assert.equal(byLabel('Include contractor Dan').props.checked,true);assert.equal(tree.root.findAllByProps({'aria-label':'Weekly hours'}).length,1);
  await act(async()=>button('Clear projects').props.onClick());assert.equal(tree.root.findAllByProps({'aria-label':'Weekly hours'}).length,0);assert.equal(button('Download PDF').props.disabled,true);
  await act(async()=>tree.unmount());
@@ -78,3 +78,49 @@ test('date-range controls expose both boundaries; Month resets to that month and
  await act(async()=>byLabel('Report to').props.onChange({target:{value:'2999-01-01'}}));assert.equal(download().props.disabled,true);
  }finally{await act(async()=>tree.unmount())}
 });
+
+test('Blackbird admin aliases are scoped, reversible for CSV and cover all four programs',()=>{
+ const {adminProject,blackbirdId}=load('src/components/projects/AdminPrograms.tsx')
+ for(const [raw,group,vertical] of [
+  ['Anthropic - Cost','Project North','BOLT - Cost'],
+  ['BOLT - Procurement','Project North','BOLT - Procurement'],
+  ['CAN-1 - Procurement (Historical)','Project Atmosphere'],
+  ['P9 - Panthalessa - Schedule & Construction','Project Panthalessa'],
+  ['Nebious Nuevo Leon MX - SSD','Nebius'],['Nebius - SSD','Nebius'],
+  ['BBD 1.5GW Site Estimate',''],['CAN-10 - Cost','']
+ ]){
+  const display=adminProject(blackbirdId,raw)
+  assert.equal(display.program,group)
+  assert.equal(display.vertical,vertical||raw)
+  assert.deepEqual(adminProject(blackbirdId,display.label),display)
+  assert.equal(adminProject('another-client',raw).label,raw)
+ }
+})
+test('Blackbird report groups only hours in range and supports program and vertical selection',async()=>{
+ const React=require('react'),{create,act}=require('react-test-renderer')
+ const {adminProject,blackbirdId}=load('src/components/projects/AdminPrograms.tsx')
+ const Builder=load('src/components/time-tracking/ProjectTimesheetReportBuilder.tsx',{'@/lib/resource-report':base,'@/lib/project-timesheet-report':lib,'@/lib/supabase':{supabase:{}},'lucide-react':{Download:()=>null,RefreshCw:()=>null,X:()=>null}}).default
+ const projects=['Anthropic - Cost','Anthropic - Procurement','CAN-1 - Cost','Nebious Nuevo Leon MX - SSD','BBD 1.5GW Site Estimate'].map((name,i)=>({id:String(i),label:adminProject(blackbirdId,name).label}))
+ const budgetProjects=projects.map(p=>({id:p.id,name:p.label,client:'BLACKBIRD',clientId:blackbirdId}))
+ const data=projects.map((p,i)=>({...entries[i===3?0:2],id:p.id,project_id:p.id,project_name:p.label,client_name:'BLACKBIRD',hours:i+1}))
+ let tree,advanced
+ await act(async()=>{tree=create(React.createElement(Builder,{entries:data,projects,budgetProjects,resources,initialProjects:projects.map(p=>p.id),initialResources:['a','b'],logo:'<svg/>',onClose(){},onAdvanced:(ids,people)=>{advanced=[ids,people]}}),{createNodeMock:()=>({showModal(){}})})})
+ const find=label=>tree.root.findByProps({'aria-label':label})
+ const click=label=>act(async()=>find(label).props.onClick())
+ try{
+  await act(async()=>find('Report week').props.onChange({target:{value:'2026-10-28'}}))
+  assert.equal(tree.root.findAllByProps({'aria-label':'Nebius'}).length,0)
+  assert.ok(find('Other projects'))
+  await click('Only Project North')
+  assert.equal(tree.root.findAllByProps({'aria-label':'Weekly hours'}).length,2)
+  assert.equal(find('Include project CAN-1 - Cost').props.checked,false)
+  await click('Select Project Atmosphere')
+  await act(async()=>find('Include project BOLT - Procurement').props.onChange({target:{checked:false}}))
+  assert.equal(tree.root.findAllByProps({'aria-label':'Weekly hours'}).length,2)
+  await act(async()=>tree.root.findAllByType('button').find(b=>b.children.includes('Program / role report')).props.onClick())
+  assert.deepEqual(advanced,[['0','2'],['a']])
+  await click('Clear Project Atmosphere')
+  assert.equal(tree.root.findAllByProps({'aria-label':'Weekly hours'}).length,1)
+  assert.doesNotMatch(JSON.stringify(tree.toJSON()),/Anthropic/)
+ }finally{await act(async()=>tree.unmount())}
+})

@@ -10,6 +10,6 @@ export type ResourceReportProps = React.ComponentProps<typeof AdvancedResourceRe
   budgetSources?: BudgetSource[];
 }
 export default function ResourceReportBuilder(props: ResourceReportProps) {
-  const [advanced,setAdvanced]=useState(false)
-  return advanced ? <AdvancedResourceReportBuilder {...props} /> : <ProjectTimesheetReportBuilder {...props} onAdvanced={()=>setAdvanced(true)} />
+  const [advanced,setAdvanced]=useState<{initialProjects:string[];initialResources:string[]}|null>(null)
+  return advanced ? <AdvancedResourceReportBuilder {...props} {...advanced} /> : <ProjectTimesheetReportBuilder {...props} onAdvanced={(initialProjects,initialResources)=>setAdvanced({initialProjects,initialResources})} />
 }
