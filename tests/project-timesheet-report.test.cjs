@@ -20,7 +20,7 @@ test('client selection scopes projects and contractors; all, subset and empty se
  const data=[...entries,{...entries[0],id:'old',project_id:'empty',team_member_id:'c'},{...entries[2],id:'zero',project_id:'empty',hours:0},{...entries[2],id:'q1',project_id:'q',project_name:'Raleigh',team_member_id:'b',team_member_name:'Bea',hours:7,notes:'Raleigh current-week work.'},{...entries[2],id:'amb1',project_id:'other',project_name:'Infrapartners',team_member_id:'d',team_member_name:'Dan',hours:9,notes:'AMB work stays separate.'}];
  const original=global.fetch,requests=[];global.fetch=async(_,opts)=>{const body=JSON.parse(opts.body);requests.push(body);return {ok:true,json:async()=>({summaries:Object.fromEntries(body.lines.map(l=>[l.key,'Reviewed current-week deliverables.']))})}};
  let tree;try{
- await act(async()=>{tree=create(React.createElement(builder,{entries:data,projects,budgetProjects,resources:[...resources,{id:'d',label:'Dan'}],initialProjects:['p','other'],initialResources:['a','b','c','d'],projectResources:[{project_id:'p',team_member_id:'c'},{project_id:'empty',team_member_id:'c'}],budgetReferences:[{projectId:'p',start:'2020-01-01',end:null,amount:1000,cadence:'monthly'},{projectId:'q',start:'2020-01-01',end:null,amount:1000,cadence:'monthly'}],budgetSources:[],logo:'<svg></svg>',onClose(){},onAdvanced(){}}),{createNodeMock:()=>({showModal(){}})})});
+ await act(async()=>{tree=create(React.createElement(builder,{entries:data,projects,budgetProjects,resources:[...resources,{id:'d',label:'Dan'}],initialProjects:['p','other'],initialResources:['a','b','c','d'],projectResources:[{project_id:'p',team_member_id:'c'},{project_id:'empty',team_member_id:'c'}],budgetReferences:[{projectId:'p',start:'2020-01-01',end:null,amount:1000,cadence:'monthly'},{projectId:'q',start:'2020-01-01',end:null,amount:1000,cadence:'monthly'}],budgetSources:data.map(e=>({entryId:e.id,projectId:e.project_id,date:e.date,hours:e.id==='e3'?3:e.hours,rate:e.project_id==='q'?150:100,billable:e.id!=='e4'})),logo:'<svg></svg>',onClose(){},onAdvanced(){}}),{createNodeMock:()=>({showModal(){}})})});
  const byLabel=label=>tree.root.findByProps({'aria-label':label}),button=label=>tree.root.findAllByType('button').find(b=>b.children.includes(label));
  assert.equal(byLabel('Report client').props.value,'p1');assert.equal(tree.root.findAllByProps({'aria-label':'Include project Infrapartners'}).length,0);assert.equal(tree.root.findAllByProps({'aria-label':'Include contractor Dan'}).length,0);
  await act(async()=>byLabel('Report week').props.onChange({target:{value:'2026-10-28'}}));
@@ -30,11 +30,15 @@ test('client selection scopes projects and contractors; all, subset and empty se
  const hours=label=>byLabel(label).children.join('')
  assert.equal(hours('Hours for Ana López'),'10 hrs')
  assert.equal(hours('Hours for Bea'),'12 hrs')
+ assert.equal(hours('Billing for Ana López'),'$300.00')
+ assert.equal(hours('Billing for Bea'),'$1,550.00')
+ assert.equal(hours('Total client billing'),'$1,850.00')
  assert.equal(hours('Selected hours'),'22 hrs')
  await act(async()=>button('Review 4 entries').props.onClick())
  const entry=()=>tree.root.findAllByType('input').find(i=>i.props['aria-label']?.startsWith('Include entry Bea 2026-10-26'))
  await act(async()=>entry().props.onChange({target:{checked:false}}))
  assert.equal(hours('Hours for Bea'),'5 hrs')
+ assert.equal(hours('Total client billing'),'$800.00')
  assert.equal(hours('Selected hours'),'15 hrs')
  await act(async()=>entry().props.onChange({target:{checked:true}}))
  assert.equal(hours('Selected hours'),'22 hrs')
@@ -45,6 +49,7 @@ test('client selection scopes projects and contractors; all, subset and empty se
  assert.equal(hours('Selected hours'),'12 hrs')
  assert.equal(tree.root.findAllByProps({'aria-label':'Hours for Ana López'}).length,0)
  await act(async()=>byLabel('Include project Raleigh').props.onChange({target:{checked:false}}));assert.equal(tree.root.findAllByProps({'aria-label':'Weekly hours'}).length,1);assert.ok(!tree.root.findAllByType('textarea').some(t=>t.props['data-project']==='Raleigh'));
+ assert.equal(hours('Total client billing'),'$500.00')
  assert.equal(hours('Selected hours'),'5 hrs')
  await act(async()=>byLabel('Report client').props.onChange({target:{value:'amb'}}));assert.equal(tree.root.findAllByProps({'aria-label':'Include project Remington'}).length,0);assert.equal(byLabel('Include project Infrapartners').props.checked,true);assert.equal(byLabel('Include contractor Dan').props.checked,true);assert.equal(tree.root.findAllByProps({'aria-label':'Weekly hours'}).length,1);
  await act(async()=>button('Clear projects').props.onClick());assert.equal(tree.root.findAllByProps({'aria-label':'Weekly hours'}).length,0);assert.equal(button('Download PDF').props.disabled,true);
@@ -138,4 +143,20 @@ test('Blackbird report groups only hours in range and supports program and verti
   assert.equal(tree.root.findAllByProps({'aria-label':'Weekly hours'}).length,1)
   assert.doesNotMatch(JSON.stringify(tree.toJSON()),/Anthropic/)
  }finally{await act(async()=>tree.unmount())}
+})
+
+test('client billing skips fixed fees and flags missing rates',()=>{
+ const pricing=new Map(entries.map(e=>[e.id,{projectId:'p',date:e.date,hours:e.hours,rate:0,billable:true,fixedFee:e.team_member_id==='a'}]))
+ const report=lib.buildProjectTimesheetReport({...options,pricing})
+ assert.equal(report.hours[0].billingCents,0)
+ assert.equal(report.hours[1].billingCents,null)
+})
+test('client billing summary adds one optional PDF page and rejects incomplete totals',async()=>{
+ const exporter=load('src/lib/project-timesheet-pdf.ts',{'./resource-report':base})
+ const assets={regular:fs.readFileSync('public/fonts/DejaVuSans.ttf'),bold:fs.readFileSync('public/fonts/DejaVuSans-Bold.ttf')}
+ const report=lib.buildProjectTimesheetReport({...options,sections:{hours:true,summary:false,originals:false}})
+ const billingSummary={rows:[{name:'Ana',cents:12345}],totalCents:12345}
+ const bytes=await exporter.createClientTimesheetPDF([{...report,billingSummary}],{},assets)
+ assert.equal((await require('pdf-lib').PDFDocument.load(bytes)).getPageCount(),2)
+ await assert.rejects(()=>exporter.createClientTimesheetPDF([{...report,billingSummary:{...billingSummary,totalCents:0}}],{},assets),/billing totals/)
 })

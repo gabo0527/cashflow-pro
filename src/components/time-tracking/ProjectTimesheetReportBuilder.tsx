@@ -4,7 +4,7 @@ import React, {useEffect,useMemo,useRef,useState} from 'react'
 import {Download,RefreshCw,X} from 'lucide-react'
 import {supabase} from '@/lib/supabase'
 import {hoursLabel,mondayOf,reportDate,shiftDate} from '@/lib/resource-report'
-import {buildProjectTimesheetReport,projectBudgetUsed,reportEntryKey,timesheetWindow,ProjectTimesheetReport} from '@/lib/project-timesheet-report'
+import {buildProjectTimesheetReport,projectBudgetUsed,BudgetSource,reportEntryKey,timesheetWindow,ProjectTimesheetReport} from '@/lib/project-timesheet-report'
 import type {ResourceReportProps} from './ResourceReportBuilder'
 
 const today=()=>new Date().toLocaleDateString('en-CA',{timeZone:'America/Puerto_Rico'})
@@ -22,6 +22,7 @@ export default function ProjectTimesheetReportBuilder({entries,projects,resource
   const [clientId,setClientId]=useState(initialProject?.clientId || '')
   const [projectIds,setProjectIds]=useState(()=>{const ids=projectOptions.filter(p=>p.clientId===initialProject?.clientId&&initialProjects.includes(p.id)).map(p=>p.id);return ids.length?ids:initialProject?[initialProject.id]:[]})
   const [selectedResources,setResources]=useState(initialResources)
+  const [includeBilling,setIncludeBilling]=useState(false)
   const [mode,setMode]=useState<'week'|'month'|'range'>('week')
   const [week,setWeek]=useState(shiftDate(mondayOf(today()),-7)),[month,setMonth]=useState(today().slice(0,7))
   const [rangeFrom,setRangeFrom]=useState(shiftDate(mondayOf(today()),-7)),[rangeTo,setRangeTo]=useState(shiftDate(mondayOf(today()),-1))
@@ -58,24 +59,39 @@ export default function ProjectTimesheetReportBuilder({entries,projects,resource
   const eligible=contexts.filter(c=>c.budget&&c.all),eligibleIds=eligible.map(c=>c.project.id).join('|')
   useEffect(()=>{setIncludeBudgets(prev=>{const next=prev.filter(id=>eligible.some(c=>c.project.id===id));return next.length===prev.length?prev:next})},[eligibleIds])
   const reportContexts=useMemo(()=>contexts.filter(c=>c.chosen.length),[contexts])
+  const pricing = useMemo(() => {
+    const lines = new Map<string,BudgetSource>()
+    for (const source of budgetSources) if (source.entryId) lines.set(source.entryId, source)
+    return lines
+  }, [budgetSources])
   const reports=useMemo(()=>{
     if(!period||!through)return null
-    try{return reportContexts.map(c=>buildProjectTimesheetReport({entries,projectId:c.project.id,project:c.project.label,client,resources:c.choices,selectedResources:c.chosen,excluded,from:historyStart,through,detailScope:scope,title:title.trim()||'Project timesheet report',sections,...(includeBudgets.includes(c.project.id)&&c.all&&c.budget?{budget:c.budget}:{})}))}catch{return null}
-  },[entries,reportContexts,client,excluded,historyStart,through,scope,title,sections,includeBudgets,!!period])
+    try{return reportContexts.map(c=>buildProjectTimesheetReport({entries,pricing,projectId:c.project.id,project:c.project.label,client,resources:c.choices,selectedResources:c.chosen,excluded,from:historyStart,through,detailScope:scope,title:title.trim()||'Project timesheet report',sections,...(includeBudgets.includes(c.project.id)&&c.all&&c.budget?{budget:c.budget}:{})}))}catch{return null}
+  },[entries,pricing,reportContexts,client,excluded,historyStart,through,scope,title,sections,includeBudgets,!!period])
   // Use the same post-exclusion rows as the preview and PDF, across all verticals.
+  const centsByPerson = new Map<string, number>()
   const hoursByPerson = new Map<string, number>()
   for (const report of reports ?? []) {
     for (const row of report.hours) {
+      centsByPerson.set(row.id, (centsByPerson.get(row.id) ?? 0) + (row.billingCents ?? NaN))
       hoursByPerson.set(row.id, (hoursByPerson.get(row.id) ?? 0) + row.total)
     }
   }
   const totalHours = Array.from(hoursByPerson.values()).reduce((sum, hours) => sum + hours, 0)
+  const totalCents = Array.from(centsByPerson.values()).reduce((sum, amount) => sum + amount, 0)
+  const money = (cents: number) => Number.isFinite(cents)
+    ? (cents / 100).toLocaleString('en-US', {style:'currency',currency:'USD'}) : 'Unavailable'
+  const billingSummary = {
+    rows: choices.filter(r=>centsByPerson.has(r.id)).map(r=>({name:r.label,cents:centsByPerson.get(r.id)!})),
+    totalCents
+  }
   const currentRows=reports?.flatMap(r=>r.summaries) || []
   const missing=sections.summary?currentRows.filter(r=>r.notes.length&&!summaries[r.key]?.trim()):[]
   const candidates=entries.map((e,i)=>({e,key:reportEntryKey(e,i)})).filter(({e})=>selectedProjects.some(p=>p.id===e.project_id)&&chosen.includes(e.team_member_id)&&e.date>=historyStart&&e.date<=through&&Number(e.hours)>0&&(scope==='period'||e.date>=mondayOf(through)))
   const valid=!!reports?.length&&chosen.length>0&&Object.values(sections).some(Boolean)
-  const budgetBlocked=reports?.some(r=>r.budget?.percent===null) || false
+  const budgetBlocked=(reports?.some(r=>r.budget?.percent===null) || false) || (includeBilling && !Number.isFinite(totalCents))
   function chooseProjects(ids:string[],nextClient=clientId){
+    if(nextClient!==clientId)setIncludeBilling(false)
     const selected=projectOptions.filter(p=>p.clientId===nextClient&&ids.includes(p.id)).map(p=>p.id)
     generation.current++;setBusy(false);setClientId(nextClient);setProjectIds(selected)
     if (nextClient !== clientId) setResources(resources.map(r=>r.id))
@@ -118,7 +134,11 @@ export default function ProjectTimesheetReportBuilder({entries,projects,resource
       const canvas=document.createElement('canvas');canvas.width=664;canvas.height=131;const context=canvas.getContext('2d');if(!context)throw new Error('Could not render the Mano logo.');context.drawImage(image,0,0,664,131)
       const [png,regular,bold]=await Promise.all([fetch(canvas.toDataURL('image/png')).then(r=>r.arrayBuffer()),fetch('/fonts/DejaVuSans.ttf').then(r=>{if(!r.ok)throw new Error('Report font unavailable. Reload and retry.');return r.arrayBuffer()}),fetch('/fonts/DejaVuSans-Bold.ttf').then(r=>{if(!r.ok)throw new Error('Report font unavailable. Reload and retry.');return r.arrayBuffer()})])
       const {createClientTimesheetPDF}=await import('@/lib/project-timesheet-pdf')
-      const bytes=await createClientTimesheetPDF(reports,summaries,{logo:new Uint8Array(png),regular:new Uint8Array(regular),bold:new Uint8Array(bold)})
+      const printable = reports.map((report,index)=>({
+        ...report, hours:report.hours.map(({billingCents,...row})=>row),
+        ...(includeBilling && index===0 ? {billingSummary} : {})
+      }))
+      const bytes=await createClientTimesheetPDF(printable,summaries,{logo:new Uint8Array(png),regular:new Uint8Array(regular),bold:new Uint8Array(bold)})
       const url=URL.createObjectURL(new Blob([new Uint8Array(bytes)],{type:'application/pdf'})),anchor=document.createElement('a')
       anchor.href=url;anchor.download=`Mano-timesheet-${client.replace(/[^a-zA-Z0-9_-]/g,'-')}-${historyStart}-to-${through}.pdf`;document.body.appendChild(anchor);anchor.click();anchor.remove();setTimeout(()=>URL.revokeObjectURL(url),60000)
     }catch(e){setError((e as Error).message)}finally{setDownloading(false)}
@@ -136,7 +156,7 @@ export default function ProjectTimesheetReportBuilder({entries,projects,resource
         : <div aria-label="Client projects"><div className="flex justify-between gap-4 text-xs text-slate-500 mb-2"><span>Projects for {client}</span><div className="flex gap-3"><button onClick={()=>chooseProjects(clientProjects.map(p=>p.id))} className="text-blue-700">Select all projects</button><button onClick={()=>chooseProjects([])}>Clear projects</button></div></div><div className="flex gap-2 flex-wrap">{clientProjects.map(p=><label key={p.id} className={`flex items-center gap-2 px-3 py-2 border rounded-md text-sm ${projectIds.includes(p.id)?'border-blue-400 bg-blue-50':'border-slate-200'}`}><input type="checkbox" aria-label={`Include project ${p.label}`} checked={projectIds.includes(p.id)} onChange={e=>chooseProjects(e.target.checked?[...projectIds,p.id]:projectIds.filter(id=>id!==p.id))}/>{p.label}</label>)}</div></div>}
       <div>
         <div className="flex flex-wrap justify-between gap-2 text-xs text-slate-500 mb-2">
-          <span>Contractors in selected projects</span>
+          <span>Contractors in selected projects · Hourly client billing (USD)</span>
           <div className="flex gap-3">
             <button onClick={()=>setResources(choices.map(r=>r.id))} className="text-blue-700">Select all contractors</button>
             <button onClick={()=>setResources([])}>Clear contractors</button>
@@ -145,6 +165,7 @@ export default function ProjectTimesheetReportBuilder({entries,projects,resource
         <div className="flex gap-2 flex-wrap">
           {period && <div className="flex items-center gap-3 rounded-md bg-slate-900 text-white px-3 py-2 text-sm">
             Grand total <strong className="tabular-nums" aria-label="Selected hours">{reports ? hoursLabel(totalHours) + ' hrs' : '—'}</strong>
+            <strong className="border-l border-slate-500 pl-3 tabular-nums" aria-label="Total client billing">{reports ? money(totalCents) : '—'}</strong>
           </div>}
           {choices.map(r => {
             const included = chosen.includes(r.id)
@@ -152,6 +173,7 @@ export default function ProjectTimesheetReportBuilder({entries,projects,resource
               <input type="checkbox" aria-label={`Include contractor ${r.label}`} checked={included}
                 onChange={e=>setResources(e.target.checked?[...selectedResources,r.id]:selectedResources.filter(id=>id!==r.id))}/>
               {r.label}
+              {included && reports && <strong aria-label={`Billing for ${r.label}`} className="tabular-nums">{money(centsByPerson.get(r.id) ?? NaN)}</strong>}
               {included && reports && <strong className="tabular-nums text-blue-900 border-l border-blue-200 pl-2"
                 aria-label={`Hours for ${r.label}`}>{hoursLabel(hoursByPerson.get(r.id) ?? 0)} hrs</strong>}
             </label>
@@ -162,13 +184,26 @@ export default function ProjectTimesheetReportBuilder({entries,projects,resource
       <div className="flex gap-x-6 gap-y-2 flex-wrap text-sm">{([['hours','Weekly hours table'],['summary','Current-week summary'],['originals','Original descriptions']] as const).map(([key,label])=><label key={key} className="flex items-center gap-2"><input type="checkbox" checked={sections[key]} onChange={e=>setSections({...sections,[key]:e.target.checked})}/>{label}</label>)}{eligible.map(c=><label key={c.project.id} className="flex items-center gap-2"><input aria-label={selectedProjects.length===1?"Include Budget used (%)":`Include Budget used (%) for ${c.project.label}`} type="checkbox" checked={includeBudgets.includes(c.project.id)} onChange={e=>setIncludeBudgets(e.target.checked?[...includeBudgets,c.project.id]:includeBudgets.filter(id=>id!==c.project.id))}/>Budget used (%) {selectedProjects.length>1&&`· ${c.project.label}`}</label>)}</div>
       <div className="grid sm:grid-cols-2 gap-4"><label className="text-xs text-slate-500">Original entries<select aria-label="Original entries" value={scope} onChange={e=>setScope(e.target.value as 'week'|'period')} className={field}><option value="week">Current report week</option><option value="period">Entire hours period</option></select></label><label className="text-xs text-slate-500">Report title<input aria-label="Report title" maxLength={120} value={title} onChange={e=>setTitle(e.target.value)} className={field}/></label></div>
       <div className="flex flex-wrap gap-3 items-center justify-between pt-3 border-t border-slate-200"><p aria-live="polite" className="text-xs text-slate-500">{selectedProjects.length} projects · {chosen.length} contractors · {reports ? hoursLabel(totalHours) : '—'} hours in period{reports&&` · ${reports.reduce((n,r)=>n+r.excludedCount,0)} entries excluded`}</p><div className="flex gap-4 text-xs"><button className="text-blue-700" onClick={()=>setReview(!review)}>{review?'Close entry selection':`Review ${candidates.length} entries`}</button><button className="text-slate-500" onClick={()=>onAdvanced(selectedProjects.map(p=>p.id),chosen)}>Program / role report</button></div></div>
+      <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={includeBilling} onChange={e=>setIncludeBilling(e.target.checked)}/>Include client billing totals in PDF</label>
+      {reports && !Number.isFinite(totalCents) && <p role="alert" className="text-sm text-amber-700">Billing total unavailable. Check the client rates for the selected entries.</p>}
       {includeBudgets.length>0&&<p className="text-xs text-slate-500">Budget used (%) is shown separately for each selected project and covers all its contractors. Entry exclusions do not change this whole-project percentage. No amounts are exported.</p>}
       {contexts.some(c=>c.budget&&!c.all)&&<p className="text-xs text-slate-500">Select all contractors associated with a project to make its Budget used (%) available.</p>}
-      {budgetBlocked&&<p role="alert" className="text-sm text-amber-700">Budget used (%) is unavailable because billable entries have missing rates. Update project setup or deselect Budget before exporting.</p>}
+      {reports?.some(r=>r.budget?.percent===null)&&<p role="alert" className="text-sm text-amber-700">Budget used (%) is unavailable because billable entries have missing rates. Update project setup or deselect Budget before exporting.</p>}
       {!reports&&<p role="alert" className="text-sm text-amber-700">Choose valid From and To dates, with From on or before To, ending no later than today and spanning no more than one year.</p>}
       {review&&<div className="border-t border-slate-200 pt-3"><p className="text-xs text-slate-500 mb-3">Selections update the hours table, current-week summary and original entries together.</p><div className="space-y-3">{candidates.map(({e,key})=><label key={key} className={`grid grid-cols-[18px_minmax(0,1fr)] gap-3 rounded-md border p-3 ${excluded.includes(key)?'bg-slate-50 text-slate-500':'border-slate-200'}`}><input aria-label={`Include entry ${e.team_member_name} ${e.date} ${key}`} type="checkbox" checked={!excluded.includes(key)} onChange={ev=>setExcluded(ev.target.checked?excluded.filter(k=>k!==key):[...excluded,key])}/><div><p className="text-xs font-semibold">{e.project_name} · {e.team_member_name} · {reportDate(e.date)} · {hoursLabel(e.hours)} hours</p><p className="text-sm whitespace-pre-wrap break-words mt-1">{e.notes||'No description submitted.'}</p></div></label>)}</div></div>}
     </fieldset>{error&&<p role="alert" className="mt-3 text-sm text-red-700">{error}</p>}</section>
     <main className="max-w-5xl mx-auto p-3 sm:p-8 space-y-6" aria-label="Project report preview">
+      {reports && reports.length>0 && <section aria-label="Client billing totals" className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
+        <div className="flex justify-between gap-3"><h2 className="font-semibold">Hourly client billing · USD</h2>
+          <span className="text-xs text-slate-500">{includeBilling?'Included in PDF':'Admin preview only'}</span></div>
+        <p className="mb-3 text-xs text-slate-500">All selected projects · Billable hours at client rates. Fixed fees excluded.</p>
+        <table className="w-full text-sm tabular-nums"><thead><tr className="bg-slate-100 text-slate-600">
+          <th className="p-2 text-left">Contractor</th><th className="p-2 text-right">Reported hours</th><th className="p-2 text-right">Amount</th>
+        </tr></thead><tbody>{choices.filter(r=>hoursByPerson.has(r.id)).map(r=><tr key={r.id} className="border-b border-slate-100">
+          <td className="p-2">{r.label}</td><td className="p-2 text-right">{hoursLabel(hoursByPerson.get(r.id)!)}</td>
+          <td className="p-2 text-right">{money(centsByPerson.get(r.id)!)}</td>
+        </tr>)}</tbody><tfoot><tr className="font-semibold"><td className="p-2">Grand total</td><td className="p-2 text-right">{hoursLabel(totalHours)}</td><td className="p-2 text-right">{money(totalCents)}</td></tr></tfoot></table>
+      </section>}
       {!selectedProjects.length?<p className="text-center text-slate-500 p-12">{clientProjects.length?'Select at least one project for this client.':'No hours reported for this client in the selected period.'}</p>:!chosen.length?<p className="text-center text-slate-500 p-12">Select at least one contractor to preview the report.</p>:reports?.map((report,index)=><React.Fragment key={reportContexts[index].project.id}>
       {(sections.hours||sections.summary||report.budget)&&<article className="bg-white border border-slate-200 shadow-sm p-5 sm:p-10">{head(report,'Project timesheet report')}<h2 className="text-2xl font-semibold tracking-tight text-[#182d43]">{report.title}</h2><div className="grid sm:grid-cols-2 gap-3 py-4 my-5 border-y border-slate-200 text-xs"><div><span className="block text-slate-500 uppercase tracking-wide mb-1">Hours coverage</span>{reportDate(report.from)} – {reportDate(report.through)}</div><div><span className="block text-slate-500 uppercase tracking-wide mb-1">Activity summary covers</span>{reportDate(report.currentWeek.start)} – {reportDate(report.currentWeek.end)}</div></div>
       {sections.hours&&<HoursTable report={report}/>}

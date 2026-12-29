@@ -43,6 +43,7 @@ interface TimeEntry {
   project_name: string
   client_id: string
   client_name: string
+  fixedFee?: boolean
   bill_rate: number       // Revenue rate (what client pays per hour)
   cost_rate: number       // Cost rate (adjusted for totals — hours × cost_rate = true fixed cost)
   display_cost_rate: number // Display rate (monthly ÷ 172 for LS, same as cost_rate for hourly)
@@ -916,7 +917,7 @@ export default function TimeTrackingPage() {
   // Display filters (client/project/employee) are applied AFTER cost adjustment.
   const commercialPricedEntries = useMemo(() => {
     const byProject = new Map(projects.map(p=>[p.id,getProjectPhases(p,projectTerms)]))
-    return entries.map(entry=>phaseForDate(byProject.get(entry.project_id)||[],entry.date)?.terms==='lump_sum'?{...entry,bill_rate:0}:entry)
+    return entries.map(entry=>phaseForDate(byProject.get(entry.project_id)||[],entry.date)?.terms==='lump_sum'?{...entry,bill_rate:0,fixedFee:true}:entry)
   },[entries,projects,projectTerms])
   const dateOnlyEntries = useMemo(() => commercialPricedEntries.filter(entry =>
     entry.date >= dateRange.start && entry.date <= dateRange.end
@@ -1709,7 +1710,7 @@ ${parts.join('')}
         initialResources={selectedEmployeeIds ?? teamMembers.map(m => m.id)}
         projectResources={assignments.filter(a => (a as any).is_active !== false).map(a => ({project_id:a.project_id,team_member_id:a.team_member_id}))}
         budgetReferences={projects.flatMap(p => getProjectPhases(p,projectTerms).filter(ph=>ph.terms==='tm_nte' && Number(ph.nte_amount)>0).map(ph=>({projectId:p.id,start:ph.effective_start,end:ph.effective_end,amount:Number(ph.nte_amount),cadence:ph.budget_cadence || 'monthly'})))}
-        budgetSources={commercialPricedEntries.map(e=>({projectId:e.project_id,date:e.date,hours:e.billable_hours,rate:e.bill_rate,billable:e.is_billable}))}
+        budgetSources={commercialPricedEntries.map(e=>({entryId:e.id,fixedFee:e.fixedFee,projectId:e.project_id,date:e.date,hours:e.billable_hours,rate:e.bill_rate,billable:e.is_billable}))}
         budgetEntries={entries.map(e => ({ resourceId: e.team_member_id, date: e.date, projectId: e.project_id, hours: e.hours, rate: e.bill_rate, billable: e.is_billable }))}
         budgetProjects={projects.map(p => ({ id: p.id, name: p.name, clientId: p.client_id, client: clients.find(c => c.id === p.client_id)?.name || '' }))}
         logo={MANO_LOGO}

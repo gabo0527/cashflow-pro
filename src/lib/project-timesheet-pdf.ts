@@ -3,8 +3,7 @@ import fontkit from '@pdf-lib/fontkit'
 import {ProjectTimesheetReport} from './project-timesheet-report'
 import {hoursLabel,reportDate} from './resource-report'
 
-// This exporter only accepts the hours/percentage projection. It never receives
-// source rates, monetary budgets, billable values, or contractor payment data.
+// Optional client totals contain no source rates or contractor payment data.
 export async function createProjectTimesheetPDF(report:ProjectTimesheetReport,summaries:Record<string,string>,assets:{regular:Uint8Array;bold:Uint8Array;logo?:Uint8Array},numberPages=true) {
   const pdf=await PDFDocument.create();pdf.setTitle(report.title);pdf.setAuthor('Mano CG LLC');pdf.setCreator('VantageFP')
   pdf.registerFontkit(fontkit)
@@ -37,7 +36,7 @@ export async function createProjectTimesheetPDF(report:ProjectTimesheetReport,su
   const newPage=(context:string)=>{
     page=pdf.addPage([width,height]);y=99
     if(logo)page.drawImage(logo,{x:left,y:height-65,width:122,height:24});else txt('MANO CG',left,40,19,true)
-    const heading=wrap(`${report.client} / ${report.project}`,usable-150,8,bold)
+    const heading=wrap(context==='Client billing' ? report.client : `${report.client} / ${report.project}`,usable-150,8,bold)
     heading.slice(0,3).forEach((s,i)=>rt(s,right,40+i*11,8,true))
     rt(context.toUpperCase(),right,77,7,false,muted)
     page.drawLine({start:{x:left,y:height-88},end:{x:right,y:height-88},color:orange,thickness:2})
@@ -47,6 +46,25 @@ export async function createProjectTimesheetPDF(report:ProjectTimesheetReport,su
   const flowing=(value:string,context:string,size=9,leading=14)=>{
     const lines=wrap(value,usable,size)
     for(const s of lines){ensure(leading,context);txt(s,left,y,size);y+=leading}
+  }
+  if(report.billingSummary){
+    const {rows,totalCents}=report.billingSummary
+    if(!Number.isSafeInteger(totalCents)||rows.some(r=>!Number.isSafeInteger(r.cents))||rows.reduce((sum,r)=>sum+r.cents,0)!==totalCents) throw new Error('Check billing totals before exporting.')
+    const usd=(cents:number)=>(cents/100).toLocaleString('en-US',{style:'currency',currency:'USD'})
+    newPage('Client billing')
+    section('Hourly client billing (USD)',reportDate(report.from)+' - '+reportDate(report.through)+' / All selected projects')
+    flowing('Billable hours at client rates. Fixed fees excluded.','Client billing')
+    y+=12
+    for(const row of rows){
+      const names=wrap(row.name,usable-160,10),h=names.length*14+15
+      ensure(h,'Client billing')
+      names.forEach((name,i)=>txt(name,left+8,y+7+i*14,10))
+      rt(usd(row.cents),right-8,y+7,10)
+      y+=h;rule(y)
+    }
+    ensure(36,'Client billing');box(y,36)
+    txt('Grand total',left+8,y+10,11,true)
+    rt(usd(totalCents),right-8,y+10,11,true)
   }
   newPage('Project timesheet report')
   for(const s of wrap(report.title,usable,22,bold)){txt(s,left,y,22,true);y+=29}

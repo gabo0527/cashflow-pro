@@ -5,9 +5,10 @@ export interface ReportEntry {
   project: string; client: string; description: string | null;
 }
 export interface ReportWeek { start: string; end: string; key: string }
-export interface HoursRow { id: string; resource: string; weeks: number[]; total: number }
+export interface HoursRow { billingCents?: number | null; id: string; resource: string; weeks: number[]; total: number }
 export interface ReportBudget { percent: number | null; from: string; through: string; cadence: 'monthly' | 'overall' }
 export interface ProjectTimesheetReport {
+  billingSummary?: { rows: {name:string; cents:number}[]; totalCents:number }
   title: string; project: string; client: string; from: string; through: string;
   currentWeek: { start: string; end: string }; weeks: ReportWeek[]; hours: HoursRow[];
   summaries: ResourceReportRow[]; originals: ReportEntry[];
@@ -18,6 +19,7 @@ export interface BudgetReference {
   projectId: string; start: string; end: string | null; amount: number; cadence: 'monthly' | 'overall';
 }
 export interface BudgetSource {
+  entryId?: string; fixedFee?: boolean;
   projectId: string; date: string; billable: boolean; hours: number; rate: number;
 }
 const revision = (value: unknown) => { let hash=2166136261; for(const char of JSON.stringify(value)){hash^=char.charCodeAt(0);hash=Math.imul(hash,16777619)} return (hash>>>0).toString(16) }
@@ -46,6 +48,7 @@ export function buildProjectTimesheetReport(options: {
   entries: ResourceSubmission[]; projectId: string; project: string; client: string;
   resources: {id:string;label:string}[]; selectedResources: string[]; excluded: string[];
   from: string; through: string; detailScope: 'week'|'period'; title: string;
+  pricing?: ReadonlyMap<string,BudgetSource>
   sections: ProjectTimesheetReport['sections']; budget?: ReportBudget;
 }): ProjectTimesheetReport {
   const {entries,projectId,from,through}=options
@@ -57,7 +60,26 @@ export function buildProjectTimesheetReport(options: {
   for(let week=mondayOf(from);week<=through;week=shiftDate(week,7))weeks.push({key:week,start:week<from?from:week,end:shiftDate(week,6)>through?through:shiftDate(week,6)})
   const hours=options.resources.filter(r=>options.selectedResources.includes(r.id)).map(r=>{
     const values=weeks.map(w=>included.reduce((sum,{entry:e})=>sum+(e.team_member_id===r.id&&e.date>=w.start&&e.date<=w.end?Number(e.hours):0),0))
-    return {id:r.id,resource:r.label,weeks:values,total:values.reduce((a,b)=>a+b,0)}
+    const row: HoursRow = {id:r.id,resource:r.label,weeks:values,total:values.reduce((a,b)=>a+b,0)}
+    if (options.pricing) {
+      let amount = 0
+      for (const {entry,key} of included) {
+        if (entry.team_member_id !== r.id) continue
+        const line = options.pricing.get(key)
+        if (!line || line.projectId !== projectId || line.date !== entry.date) {
+          amount = NaN
+          break
+        }
+        if (!line.billable || line.fixedFee || Number(line.hours) === 0) continue
+        if (!(Number(line.rate) > 0) || !Number.isFinite(Number(line.hours))) {
+          amount = NaN
+          break
+        }
+        amount += Number(line.hours) * Number(line.rate)
+      }
+      row.billingCents = Number.isFinite(amount) ? Math.round(amount * 100) : null
+    }
+    return row
   })
   const currentRows=reportRows(included.map(x=>x.entry),currentWeek.start,currentWeek.end,[projectId],options.selectedResources).map(row=>({...row,key:'current-'+revision([row.key,currentWeek.start,currentWeek.end,included.filter(x=>x.entry.team_member_name===row.resource&&x.entry.date>=currentWeek.start).map(x=>[x.key,x.entry.hours,x.entry.notes])])}))
   const originals=included.filter(({entry:e})=>options.detailScope==='period'||e.date>=currentWeek.start).map(({entry:e,key})=>({key,date:e.date,hours:Number(e.hours),resourceId:e.team_member_id,resource:e.team_member_name,project:e.project_name,client:e.client_name,description:e.notes})).sort((a,b)=>a.resource.localeCompare(b.resource)||a.date.localeCompare(b.date)||a.key.localeCompare(b.key))
