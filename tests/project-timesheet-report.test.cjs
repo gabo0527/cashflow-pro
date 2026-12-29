@@ -35,6 +35,7 @@ test('client selection scopes projects and contractors; all, subset and empty se
  assert.equal(hours('Billing for Ana López'),'$300.00')
  assert.equal(hours('Billing for Bea'),'$1,550.00')
  assert.equal(hours('Total client billing'),'$1,850.00')
+ assert.ok(byLabel('Billing by project'))
  assert.equal(hours('Selected hours'),'22 hrs')
  await act(async()=>button('Review 4 entries').props.onClick())
  const entry=()=>tree.root.findAllByType('input').find(i=>i.props['aria-label']?.startsWith('Include entry Bea 2026-10-26'))
@@ -133,18 +134,22 @@ test('Blackbird report groups only hours in range and supports program and verti
  const budgetProjects=projects.map(p=>({id:p.id,name:p.label,client:'BLACKBIRD',clientId:blackbirdId}))
  const data=projects.map((p,i)=>({...entries[i===3?0:2],id:p.id,project_id:p.id,project_name:p.label,client_name:'BLACKBIRD',hours:i+1}))
  let tree,advanced
- await act(async()=>{tree=create(React.createElement(Builder,{entries:data,projects,budgetProjects,resources,initialProjects:projects.map(p=>p.id),initialResources:['a','b'],logo:'<svg/>',onClose(){},onAdvanced:(ids,people)=>{advanced=[ids,people]}}),{createNodeMock:()=>({showModal(){}})})})
+ await act(async()=>{tree=create(React.createElement(Builder,{entries:data,projects,budgetProjects,resources,budgetSources:data.map(e=>({entryId:e.id,projectId:e.project_id,date:e.date,hours:e.hours,rate:100,billable:true})),initialProjects:projects.map(p=>p.id),initialResources:['a','b'],logo:'<svg/>',onClose(){},onAdvanced:(ids,people)=>{advanced=[ids,people]}}),{createNodeMock:()=>({showModal(){}})})})
  const find=label=>tree.root.findByProps({'aria-label':label})
  const click=label=>act(async()=>find(label).props.onClick())
  try{
   await act(async()=>find('Report week').props.onChange({target:{value:'2026-10-28'}}))
   assert.equal(tree.root.findAllByProps({'aria-label':'Nebius'}).length,0)
   assert.ok(find('Other projects'))
+  const programRows=()=>find('Billing by program').findByType('tbody').findAllByType('tr').map(row=>row.findAllByType('td').map(td=>td.children.join('')))
+  assert.deepEqual(programRows(),[['Project North','3','$300.00'],['Project Atmosphere','3','$300.00'],['BBD 1.5GW Site Estimate','5','$500.00']])
+  assert.equal(find('Total client billing').children.join(''),'$1,100.00')
   const billingToggle=tree.root.findAllByType('label').find(l=>l.children.includes('Include client billing totals in PDF')).findByType('input')
   assert.equal(billingToggle.props.checked,true)
   await act(async()=>billingToggle.props.onChange({target:{checked:false}}))
   assert.equal(billingToggle.props.checked,false)
   await click('Only Project North')
+  assert.deepEqual(programRows(),[['Project North','3','$300.00']])
   assert.equal(tree.root.findAllByProps({'aria-label':'Weekly hours'}).length,2)
   assert.equal(find('Include project CAN-1 - Cost').props.checked,false)
   await click('Select Project Atmosphere')
@@ -152,6 +157,18 @@ test('Blackbird report groups only hours in range and supports program and verti
   assert.equal(tree.root.findAllByProps({'aria-label':'Weekly hours'}).length,2)
   await act(async()=>tree.root.findAllByType('button').find(b=>b.children.includes('Program / role report')).props.onClick())
   assert.deepEqual(advanced,[['0','2'],['a']])
+  assert.deepEqual(programRows(),[['Project North','1','$100.00'],['Project Atmosphere','3','$300.00']])
+  assert.equal(find('Total client billing').children.join(''),'$400.00')
+  for(const section of ['Weekly hours table','Current-week summary','Original descriptions']){
+    const toggle=tree.root.findAllByType('label').find(l=>l.children.includes(section)).findByType('input')
+    await act(async()=>toggle.props.onChange({target:{checked:false}}))
+  }
+  const download=()=>tree.root.findAllByType('button').find(b=>b.children.includes('Download PDF'))
+  assert.equal(download().props.disabled,true)
+  await act(async()=>billingToggle.props.onChange({target:{checked:true}}))
+  assert.equal(download().props.disabled,false)
+  const weekly=tree.root.findAllByType('label').find(l=>l.children.includes('Weekly hours table')).findByType('input')
+  await act(async()=>weekly.props.onChange({target:{checked:true}}))
   await click('Clear Project Atmosphere')
   assert.equal(tree.root.findAllByProps({'aria-label':'Weekly hours'}).length,1)
   assert.doesNotMatch(JSON.stringify(tree.toJSON()),/Anthropic/)
@@ -172,4 +189,16 @@ test('client billing summary adds one optional PDF page and rejects incomplete t
  const bytes=await exporter.createClientTimesheetPDF([{...report,billingSummary}],{},assets)
  assert.equal((await require('pdf-lib').PDFDocument.load(bytes)).getPageCount(),2)
  await assert.rejects(()=>exporter.createClientTimesheetPDF([{...report,billingSummary:{...billingSummary,totalCents:0}}],{},assets),/billing totals/)
+})
+
+test('billing only produces a single consolidated page and verifies both views', async()=>{
+ const exporter=load('src/lib/project-timesheet-pdf.ts',{'./resource-report':base})
+ const assets={regular:fs.readFileSync('public/fonts/DejaVuSans.ttf'),bold:fs.readFileSync('public/fonts/DejaVuSans-Bold.ttf')}
+ const report=lib.buildProjectTimesheetReport({...options,sections:{hours:false,summary:false,originals:false}})
+ const billingSummary={rows:[{name:'Ana',hours:3,cents:45000}],breakdown:{label:'Program',rows:[{name:'Project North',hours:1,cents:10000},{name:'Project Atmosphere',hours:2,cents:35000}]},totalCents:45000}
+ const make=()=>exporter.createClientTimesheetPDF([{...report,billingSummary},{...report,project:'Second'}],{},assets)
+ const bytes=await make()
+ assert.equal((await require('pdf-lib').PDFDocument.load(bytes)).getPageCount(),1)
+ billingSummary.breakdown.rows[0].cents++
+ await assert.rejects(make,/billing totals/)
 })

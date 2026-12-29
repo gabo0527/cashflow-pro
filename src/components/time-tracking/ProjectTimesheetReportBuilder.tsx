@@ -1,5 +1,5 @@
 'use client'
-import { blackbirdId, ProgramPicker } from '@/components/projects/AdminPrograms'
+import { adminProject, blackbirdId, ProgramPicker } from '@/components/projects/AdminPrograms'
 import React, {useEffect,useMemo,useRef,useState} from 'react'
 import {Download,RefreshCw,X} from 'lucide-react'
 import {supabase} from '@/lib/supabase'
@@ -71,8 +71,18 @@ export default function ProjectTimesheetReportBuilder({entries,projects,resource
   // Use the same post-exclusion rows as the preview and PDF, across all verticals.
   const centsByPerson = new Map<string, number>()
   const hoursByPerson = new Map<string, number>()
-  for (const report of reports ?? []) {
+  const groups = new Map<string, {name:string; hours:number; cents:number}>()
+  let grouped = false
+  for (let index=0; reports && index<reports.length; index++) {
+    const report = reports[index]
+    const program = adminProject(clientId, report.project).program
+    const key = program ? 'program:' + program : 'project:' + reportContexts[index].project.id
+    grouped ||= !!program
+    const group = groups.get(key) ?? {name:program || report.project, hours:0, cents:0}
+    groups.set(key,group)
     for (const row of report.hours) {
+      group.hours += row.total
+      group.cents += row.billingCents ?? NaN
       centsByPerson.set(row.id, (centsByPerson.get(row.id) ?? 0) + (row.billingCents ?? NaN))
       hoursByPerson.set(row.id, (hoursByPerson.get(row.id) ?? 0) + row.total)
     }
@@ -81,14 +91,19 @@ export default function ProjectTimesheetReportBuilder({entries,projects,resource
   const totalCents = Array.from(centsByPerson.values()).reduce((sum, amount) => sum + amount, 0)
   const money = (cents: number) => Number.isFinite(cents)
     ? (cents / 100).toLocaleString('en-US', {style:'currency',currency:'USD'}) : 'Unavailable'
+  const breakdown = (reports?.length ?? 0) > 1 ? {
+    label: grouped ? 'Program' : 'Project',
+    rows: Array.from(groups.values())
+  } : undefined
   const billingSummary = {
-    rows: choices.filter(r=>centsByPerson.has(r.id)).map(r=>({name:r.label,cents:centsByPerson.get(r.id)!})),
+    breakdown,
+    rows: choices.filter(r=>centsByPerson.has(r.id)).map(r=>({name:r.label,hours:hoursByPerson.get(r.id)!,cents:centsByPerson.get(r.id)!})),
     totalCents
   }
   const currentRows=reports?.flatMap(r=>r.summaries) || []
   const missing=sections.summary?currentRows.filter(r=>r.notes.length&&!summaries[r.key]?.trim()):[]
   const candidates=entries.map((e,i)=>({e,key:reportEntryKey(e,i)})).filter(({e})=>selectedProjects.some(p=>p.id===e.project_id)&&chosen.includes(e.team_member_id)&&e.date>=historyStart&&e.date<=through&&Number(e.hours)>0&&(scope==='period'||e.date>=mondayOf(through)))
-  const valid=!!reports?.length&&chosen.length>0&&Object.values(sections).some(Boolean)
+  const valid=!!reports?.length&&chosen.length>0&&(includeBilling||Object.values(sections).some(Boolean))
   const budgetBlocked=(reports?.some(r=>r.budget?.percent===null) || false) || (includeBilling && !Number.isFinite(totalCents))
   function chooseProjects(ids:string[],nextClient=clientId){
     if(nextClient!==clientId)setIncludeBilling(true)
@@ -197,12 +212,21 @@ export default function ProjectTimesheetReportBuilder({entries,projects,resource
         <div className="flex justify-between gap-3"><h2 className="font-semibold">Amount to bill · USD</h2>
           <span className="text-xs text-slate-500">{includeBilling?'Included in PDF':'Admin preview only'}</span></div>
         <p className="mb-3 text-xs text-slate-500">All selected projects · Billable hours at client rates. Fixed fees excluded.</p>
-        <table className="w-full text-sm tabular-nums"><thead><tr className="bg-slate-100 text-slate-600">
-          <th className="p-2 text-left">Contractor</th><th className="p-2 text-right">Reported hours</th><th className="p-2 text-right">Amount</th>
-        </tr></thead><tbody>{choices.filter(r=>hoursByPerson.has(r.id)).map(r=><tr key={r.id} className="border-b border-slate-100">
-          <td className="p-2">{r.label}</td><td className="p-2 text-right">{hoursLabel(hoursByPerson.get(r.id)!)}</td>
-          <td className="p-2 text-right">{money(centsByPerson.get(r.id)!)}</td>
-        </tr>)}</tbody><tfoot><tr className="font-semibold"><td className="p-2">Grand total</td><td className="p-2 text-right">{hoursLabel(totalHours)}</td><td className="p-2 text-right">{money(totalCents)}</td></tr></tfoot></table>
+        {[...(breakdown ? [breakdown] : []), {label:'Contractor',rows:billingSummary.rows}].map(view=>
+          <table key={view.label} aria-label={'Billing by '+view.label.toLowerCase()} className="mb-4 w-full table-fixed text-sm tabular-nums">
+            <thead><tr className="bg-slate-100 text-slate-600">
+              <th className="w-2/5 p-2 text-left">{view.label}</th>
+              <th className="p-2 text-right">Reported hours</th><th className="p-2 text-right">Amount</th>
+            </tr></thead>
+            <tbody>{view.rows.map((row,i)=><tr key={i} className="border-b border-slate-100">
+              <td className="p-2 break-words">{row.name}</td><td className="p-2 text-right">{hoursLabel(row.hours)}</td>
+              <td className="p-2 text-right">{money(row.cents)}</td>
+            </tr>)}</tbody>
+            {view.label==='Contractor'&&<tfoot><tr className="font-semibold border-t border-slate-300">
+              <td className="p-2">Grand total</td><td className="p-2 text-right">{hoursLabel(totalHours)}</td>
+              <td className="p-2 text-right">{money(totalCents)}</td>
+            </tr></tfoot>}
+          </table>)}
       </section>}
       {!selectedProjects.length?<p className="text-center text-slate-500 p-12">{clientProjects.length?'Select at least one project for this client.':'No hours reported for this client in the selected period.'}</p>:!chosen.length?<p className="text-center text-slate-500 p-12">Select at least one contractor to preview the report.</p>:reports?.map((report,index)=><React.Fragment key={reportContexts[index].project.id}>
       {(sections.hours||sections.summary||report.budget)&&<article className="bg-white border border-slate-200 shadow-sm p-5 sm:p-10">{head(report,'Project timesheet report')}<h2 className="text-2xl font-semibold tracking-tight text-[#182d43]">{report.title}</h2><div className="grid sm:grid-cols-2 gap-3 py-4 my-5 border-y border-slate-200 text-xs"><div><span className="block text-slate-500 uppercase tracking-wide mb-1">Hours coverage</span>{reportDate(report.from)} – {reportDate(report.through)}</div><div><span className="block text-slate-500 uppercase tracking-wide mb-1">Activity summary covers</span>{reportDate(report.currentWeek.start)} – {reportDate(report.currentWeek.end)}</div></div>

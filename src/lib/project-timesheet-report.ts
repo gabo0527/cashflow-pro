@@ -8,7 +8,11 @@ export interface ReportWeek { start: string; end: string; key: string }
 export interface HoursRow { billingCents?: number | null; id: string; resource: string; weeks: number[]; total: number }
 export interface ReportBudget { percent: number | null; from: string; through: string; cadence: 'monthly' | 'overall' }
 export interface ProjectTimesheetReport {
-  billingSummary?: { rows: {name:string; cents:number}[]; totalCents:number }
+  billingSummary?: {
+    rows: {name:string; hours?:number; cents:number}[]
+    breakdown?: {label:string; rows:{name:string; hours:number; cents:number}[]}
+    totalCents:number
+  }
   title: string; project: string; client: string; from: string; through: string;
   currentWeek: { start: string; end: string }; weeks: ReportWeek[]; hours: HoursRow[];
   summaries: ResourceReportRow[]; originals: ReportEntry[];
