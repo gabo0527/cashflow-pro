@@ -9,7 +9,7 @@ export interface HoursRow { billingCents?: number | null; id: string; resource: 
 export interface ReportBudget { percent: number | null; from: string; through: string; cadence: 'monthly' | 'overall' }
 export interface ProjectTimesheetReport {
   billingSummary?: {
-    rows: {name:string; hours?:number; cents:number}[]
+    rows: {name:string; hours?:number; cents:number; weekly?:number[]}[]
     breakdown?: {label:string; rows:{name:string; hours:number; cents:number}[]}
     totalCents:number
   }

@@ -55,33 +55,64 @@ export async function createProjectTimesheetPDF(report:ProjectTimesheetReport,su
     section('Hourly client billing (USD)',reportDate(report.from)+' - '+reportDate(report.through)+' / All selected projects')
     flowing('Billable hours at client rates. Fixed fees excluded.','Client billing')
     y+=12
-    const views = [...(breakdown ? [breakdown] : []), {label:'Contractor',rows}]
+    const weeks = rows.some(row=>row.weekly) ? report.weeks : []
+    if(weeks.length && rows.some(row=>row.weekly?.length!==weeks.length ||
+        Math.abs(row.weekly.reduce((sum,h)=>sum+h,0)-(row.hours??0))>0.00001))
+      throw new Error('Check contractor weekly totals before exporting.')
+    const dateLabel=(iso:string)=>new Date(iso+'T12:00:00Z').toLocaleDateString('en-US',{month:'short',day:'numeric',timeZone:'UTC'})
+    const blocks=Math.max(1,Math.ceil(weeks.length/5))
+    const views = [
+      ...(breakdown ? [{...breakdown,offset:-1}] : []),
+      ...Array.from({length:blocks},(_,i)=>({label:'Contractor',rows,offset:i*5}))
+    ]
     for(const view of views){
       if(view.rows.some(r=>!Number.isSafeInteger(r.cents)) || view.rows.reduce((sum,r)=>sum+r.cents,0)!==totalCents)
         throw new Error('Check billing totals before exporting.')
+      const columns=view.offset<0 ? [] : weeks.slice(view.offset,view.offset+5)
+      const last=view.offset>=0 && view.offset+5>=weeks.length
+      const showAmounts=view.offset<0 || last
+      const nameWidth=columns.length ? 130 : usable-230
+      const colWidth=(usable-nameWidth-150)/Math.max(1,columns.length)
+      const weekX=(i:number)=>left+nameWidth+(i+1)*colWidth-4
       const header=()=>{
-        box(y,24)
+        const h=columns.length?32:24
+        box(y,h)
         txt(view.label,left+8,y+6,9,true)
-        rt('Reported hours',right-125,y+6,9,true)
-        rt('Amount',right-8,y+6,9,true)
-        y+=24
+        columns.forEach((week,i)=>{
+          rt(dateLabel(week.start),weekX(i),y+5,7.5,true)
+          rt('– '+dateLabel(week.end),weekX(i),y+16,7.5)
+        })
+        if(showAmounts){
+          rt('Hours',right-98,y+6,9,true)
+          rt('Amount',right-8,y+6,9,true)
+        }
+        y+=h
       }
-      ensure(64,'Client billing')
+      ensure(76,'Client billing')
       header()
-      for(const row of view.rows){
-        const names=wrap(row.name,usable-230,10),h=names.length*14+15
-        if(ensure(h,'Client billing'))header()
-        names.forEach((name,i)=>txt(name,left+8,y+7+i*14,10))
-        if(row.hours!==undefined)rt(hoursLabel(row.hours),right-125,y+7,10)
-        rt(usd(row.cents),right-8,y+7,10)
+      view.rows.forEach((row,index)=>{
+        const names=wrap(row.name,nameWidth-12,9),h=names.length*13+13
+        if(ensure(h+(index===view.rows.length-1&&view.offset>=0?34:0),'Client billing'))header()
+        names.forEach((name,i)=>txt(name,left+8,y+6+i*13,9))
+        columns.forEach((_,i)=>rt(hoursLabel(rows[index].weekly![view.offset+i]),weekX(i),y+6,8))
+        if(showAmounts){
+          if(row.hours!==undefined)rt(hoursLabel(row.hours),right-98,y+6,9)
+          rt(usd(row.cents),right-8,y+6,9)
+        }
         y+=h;rule(y)
+      })
+      if(view.offset>=0){
+        box(y,30)
+        txt(last?'Grand total':'Weekly totals',left+8,y+8,9,true)
+        columns.forEach((_,i)=>rt(hoursLabel(rows.reduce((sum,r)=>sum+r.weekly![view.offset+i],0)),weekX(i),y+8,8,true))
+        if(last){
+          if(rows.every(r=>r.hours!==undefined))rt(hoursLabel(rows.reduce((sum,r)=>sum+(r.hours??0),0)),right-98,y+8,9,true)
+          rt(usd(totalCents),right-8,y+8,9,true)
+        }
+        y+=30
       }
       y+=10
     }
-    ensure(36,'Client billing');box(y,36)
-    txt('Grand total',left+8,y+10,11,true)
-    if(rows.every(r=>r.hours!==undefined))rt(hoursLabel(rows.reduce((sum,r)=>sum+(r.hours??0),0)),right-125,y+10,11,true)
-    rt(usd(totalCents),right-8,y+10,11,true)
   }
   if(report.budget || Object.values(report.sections).some(Boolean)){
   newPage('Project timesheet report')
